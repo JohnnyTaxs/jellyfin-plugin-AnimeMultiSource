@@ -58,8 +58,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
     public class TvdbImageUrlTests
     {
         [Theory]
-        // Not covered: a root-relative "/banners/..." path. On Linux and macOS Uri.TryCreate reads it as an absolute
-        // file:// URI, so NormalizeImageUrl returns null there instead of an artworks.thetvdb.com URL.
+        [InlineData("/banners/episodes/81797/1.jpg", "https://artworks.thetvdb.com/banners/episodes/81797/1.jpg")]
         [InlineData("banners/posters/1.jpg", "https://artworks.thetvdb.com/banners/posters/1.jpg")]
         [InlineData("//artworks.thetvdb.com/x.jpg", "https://artworks.thetvdb.com/x.jpg")]
         [InlineData("https://artworks.thetvdb.com/x.jpg", "https://artworks.thetvdb.com/x.jpg")]
