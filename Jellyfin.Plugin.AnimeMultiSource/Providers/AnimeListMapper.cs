@@ -22,6 +22,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static Dictionary<long, AnimeMapping> _mappingsByKitsu = new();
         private static Dictionary<long, AnimeMapping> _mappingsByTmdb = new();
         private static Dictionary<long, AnimeMapping[]> _seriesRowsByTvdb = new();
+        private static Dictionary<long, AnimeMapping> _mappingsByAniDb = new();
+        private static Dictionary<long, AnimeMapping[]> _rowsByTmdbMovie = new();
+        private static Dictionary<string, AnimeMapping[]> _rowsByImdb = new(StringComparer.OrdinalIgnoreCase);
         private static DateTime _lastUpdated = DateTime.MinValue;
         private static DateTimeOffset _lastFailure = DateTimeOffset.MinValue;
         private static readonly SemaphoreSlim LoadLock = new(1, 1);
@@ -139,7 +142,32 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 await BackfillFromOfflineDatabaseAsync(mappingsByAniList);
 
+                // Built after the backfill, which fills in missing AniDB ids. AniDB ids are unique in Fribb's list; a
+                // duplicate still resolves deterministically.
+                var mappingsByAniDb = mappings
+                    .Where(x => x.anidb_id.HasValue)
+                    .GroupBy(x => x.anidb_id!.Value)
+                    .ToDictionary(g => g.Key, g => SelectPreferredMapping(g));
+
+                // For identifying films: every row per TMDb movie id (Fribb's "movie" key only, never "tv": the two id
+                // spaces overlap) and per IMDb id, so a lookup can refuse an id that several entries share.
+                var rowsByTmdbMovie = mappings
+                    .SelectMany(m => m.TmdbMovieIds.Distinct().Select(id => (Id: id, Mapping: m)))
+                    .GroupBy(x => x.Id)
+                    .ToDictionary(g => g.Key, g => g.Select(x => x.Mapping).ToArray());
+
+                var rowsByImdb = mappings
+                    .SelectMany(m => (m.imdb_id ?? Enumerable.Empty<string>())
+                        .Where(id => !string.IsNullOrWhiteSpace(id))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Select(id => (Id: id, Mapping: m)))
+                    .GroupBy(x => x.Id, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.Select(x => x.Mapping).ToArray(), StringComparer.OrdinalIgnoreCase);
+
                 _seriesRowsByTvdb = seriesRowsByTvdb;
+                _mappingsByAniDb = mappingsByAniDb;
+                _rowsByTmdbMovie = rowsByTmdbMovie;
+                _rowsByImdb = rowsByImdb;
                 _mappingsByTvdb = mappingsByTvdb;
                 _mappingsByImdb = mappingsByImdb;
                 _mappingsByAniList = mappingsByAniList;
@@ -315,6 +343,26 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return _mappingsByTmdb.TryGetValue(tmdbId, out var mapping) ? mapping : null;
         }
 
+        public AnimeMapping? GetMappingByAniDbId(long aniDbId)
+        {
+            return _mappingsByAniDb.TryGetValue(aniDbId, out var mapping) ? mapping : null;
+        }
+
+        /// <summary>The only entry Fribb gives this TMDb movie id (never a TMDb TV id), or null when none or several do.</summary>
+        public AnimeMapping? GetSingleMappingByTmdbMovieId(long tmdbMovieId)
+        {
+            return _rowsByTmdbMovie.TryGetValue(tmdbMovieId, out var rows) && rows.Length == 1 ? rows[0] : null;
+        }
+
+        /// <summary>
+        /// The only entry Fribb gives this IMDb id, or null when none or several do (seasons of a show, or a film series
+        /// such as Initial D Legend 1-3, share one).
+        /// </summary>
+        public AnimeMapping? GetSingleMappingByImdbId(string imdbId)
+        {
+            return _rowsByImdb.TryGetValue(imdbId, out var rows) && rows.Length == 1 ? rows[0] : null;
+        }
+
         /// <summary>
         /// The entry Fribb places at the start of a TVDB season of a series, or null when Fribb does not place one there or
         /// the series' rows do not include its AniList id.
@@ -442,6 +490,24 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 }
 
                 return ReadTmdbIds(value).FirstOrDefault() is var id && id > 0 ? id : null;
+            }
+        }
+
+        /// <summary>
+        /// The TMDb movie ids of the entry: only Fribb's {"movie": ...} form. A bare number does not say whether it is a
+        /// movie or a TV id, and a {"tv": ...} id (a film filed under its parent show) is in another id space.
+        /// </summary>
+        [JsonIgnore]
+        public IReadOnlyList<long> TmdbMovieIds
+        {
+            get
+            {
+                if (themoviedb_id is not { ValueKind: JsonValueKind.Object } value || !value.TryGetProperty("movie", out var movie))
+                {
+                    return Array.Empty<long>();
+                }
+
+                return ReadTmdbIds(movie).Where(id => id > 0).ToList();
             }
         }
 

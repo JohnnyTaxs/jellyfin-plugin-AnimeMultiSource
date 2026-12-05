@@ -135,7 +135,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             _animeListMapper = new AnimeListMapper(httpClient, logger);
             _apiService = new ApiService(httpClient, logger);
             _animeListsApiClient = new AnimeListsApiClient(httpClient, logger);
-            _movieIdentifier = new MovieIdentifier(logger, _apiService, _animeListsApiClient, _plexMatchParser);
+            _movieIdentifier = new MovieIdentifier(logger, _apiService, _animeListsApiClient, _plexMatchParser, _animeListMapper);
             _seriesIdentifier = new SeriesIdentifier(logger, _apiService, _animeListsApiClient);
             _entryDetails = new EntryDetailsLoader(_apiService, logger);
         }
