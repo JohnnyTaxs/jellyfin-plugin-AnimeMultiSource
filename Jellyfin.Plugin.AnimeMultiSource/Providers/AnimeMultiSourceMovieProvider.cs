@@ -133,13 +133,38 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         {
             var config = Plugin.GetConfigurationSafe(_logger);
             var (title, year) = MovieIdentifier.ParseNameAndYear(searchInfo.Name, searchInfo.Year);
-            if (string.IsNullOrWhiteSpace(title))
-            {
-                return Enumerable.Empty<RemoteSearchResult>();
-            }
 
             try
             {
+                // A typed AniDB id is answered from the Fribb mapping, with or without the anime-lists API.
+                var byAniDb = await _animeService.MovieIdentifier.FindByAniDbIdAsync(searchInfo.ProviderIds);
+                if (byAniDb != null)
+                {
+                    var found = new RemoteSearchResult
+                    {
+                        Name = string.IsNullOrWhiteSpace(title) ? $"AniDB {byAniDb.AniDbId}" : title,
+                        ProductionYear = year,
+                        SearchProviderName = Name
+                    };
+                    found.SetProviderId(Constants.AniDbProviderId, byAniDb.AniDbId!.Value.ToString());
+                    if (byAniDb.AniListId.HasValue)
+                    {
+                        found.SetProviderId(Constants.AniListProviderId, byAniDb.AniListId.Value.ToString());
+                    }
+
+                    if (byAniDb.MalId.HasValue)
+                    {
+                        found.SetProviderId(Constants.MalProviderId, byAniDb.MalId.Value.ToString());
+                    }
+
+                    return new[] { found };
+                }
+
+                if (string.IsNullOrWhiteSpace(title))
+                {
+                    return Enumerable.Empty<RemoteSearchResult>();
+                }
+
                 var ranked = await _animeService.MovieIdentifier.SearchAsync(title, year, config, cancellationToken);
                 return ranked.Take(10).Select(scored =>
                 {
