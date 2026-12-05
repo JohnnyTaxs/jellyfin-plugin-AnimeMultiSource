@@ -45,6 +45,9 @@ jobs:
       - name: Build plugin
         run: dotnet build jellyfin-plugin-AnimeMultiSource.sln -c Release --no-restore
 
+      - name: Run unit tests
+        run: dotnet test jellyfin-plugin-AnimeMultiSource.sln -c Release --no-build
+
       - name: Publish package
         run: dotnet publish Jellyfin.Plugin.AnimeMultiSource/Jellyfin.Plugin.AnimeMultiSource.csproj -c Release --no-restore -o publish
 
@@ -68,6 +71,14 @@ jobs:
           if [[ -n "$forbidden" ]]; then
             echo "::error::Package contains Jellyfin server assemblies:"
             echo "$forbidden"
+            exit 1
+          fi
+
+          # The unit tests are never shipped.
+          tests=$(find publish -type f \( -iname 'xunit*' -o -name '*.Tests.dll' -o -name 'Microsoft.TestPlatform.*' -o -name 'testhost*' \) -print)
+          if [[ -n "$tests" ]]; then
+            echo "::error::Package contains test assemblies:"
+            echo "$tests"
             exit 1
           fi
 

@@ -12,7 +12,7 @@ This is JohnnyTaxs' fork of `webbster64/jellyfin-plugin-AnimeMultiSource`. It ta
 - Jellyfin ABI `12.0.0.0`.
 - Jellyfin assemblies are compile-time references only and must never be shipped in the plugin zip.
 - `global.json` pins an SDK version with `rollForward: latestMinor`.
-- There is no unit-test project. Verification is build, package validation, and GitHub Actions.
+- Unit tests: `Jellyfin.Plugin.AnimeMultiSource.Tests/` (xUnit, in the solution) covers pure logic: Fribb record parsing and season placement, `SeasonEntryResolver.FromMapping`/`FromFranchise`, `.plexmatch` parsing, `ImageUrlValidator`, description/season-folder/duration parsing, path exclusion. Tests make no network calls and need no Jellyfin server. The plugin exposes its internals to it (`InternalsVisibleTo` in the plugin csproj). Verification is build, tests, package validation, and GitHub Actions.
 
 ## Repository map
 
@@ -48,6 +48,7 @@ From the repository root:
 ```bash
 dotnet restore jellyfin-plugin-AnimeMultiSource.sln
 dotnet build jellyfin-plugin-AnimeMultiSource.sln -c Release --no-restore
+dotnet test jellyfin-plugin-AnimeMultiSource.sln -c Release --no-build
 bash .github/scripts/validate-metadata.sh
 ```
 
@@ -60,7 +61,7 @@ bash .github/scripts/create-meta-json.sh
 (cd publish && zip -q -r ../AnimeMultiSource_v<version>.zip .)
 ```
 
-The publish output must contain the plugin DLL, `plugin.json`, `meta.json`, deps, and XML docs, and must not contain `MediaBrowser.*.dll`, `Emby.*.dll`, or other Jellyfin server assemblies. `publish/` is gitignored.
+The publish output must contain the plugin DLL, `plugin.json`, `meta.json`, deps, and XML docs, and must not contain `MediaBrowser.*.dll`, `Emby.*.dll`, or other Jellyfin server assemblies, and no test assemblies (`*.Tests.dll`, `xunit*`, `testhost*`, `Microsoft.TestPlatform.*`); both workflows check this. Only the plugin csproj is published; the test project sets `IsPublishable=false` and references the Jellyfin packages with runtime assets so the tests can load the plugin's types. `publish/` is gitignored.
 
 Always finish code changes with a clean Release build: zero warnings and zero errors.
 
@@ -156,6 +157,7 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
 Before considering work complete:
 
 - [ ] `dotnet build jellyfin-plugin-AnimeMultiSource.sln -c Release` passes with 0 warnings and 0 errors.
+- [ ] `dotnet test jellyfin-plugin-AnimeMultiSource.sln -c Release` passes; new pure logic gets a test in `Jellyfin.Plugin.AnimeMultiSource.Tests/`.
 - [ ] `bash .github/scripts/validate-metadata.sh` passes.
 - [ ] If packaging changed, inspect the zip for required files and no server assemblies.
 - [ ] If settings changed, verify load/save and defaults in the config page.

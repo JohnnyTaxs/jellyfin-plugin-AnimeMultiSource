@@ -5,6 +5,8 @@ VisualStudioVersion = 17.5.2.0
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Jellyfin.Plugin.AnimeMultiSource", "Jellyfin.Plugin.AnimeMultiSource\Jellyfin.Plugin.AnimeMultiSource.csproj", "{CD615C85-5772-141C-9A35-EC4F3F62FE8D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Jellyfin.Plugin.AnimeMultiSource.Tests", "Jellyfin.Plugin.AnimeMultiSource.Tests\Jellyfin.Plugin.AnimeMultiSource.Tests.csproj", "{7B336138-6DEA-4550-AE7F-B7D0342EB19E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -27,6 +29,18 @@ Global
 		{CD615C85-5772-141C-9A35-EC4F3F62FE8D}.Release|x64.Build.0 = Release|Any CPU
 		{CD615C85-5772-141C-9A35-EC4F3F62FE8D}.Release|x86.ActiveCfg = Release|Any CPU
 		{CD615C85-5772-141C-9A35-EC4F3F62FE8D}.Release|x86.Build.0 = Release|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Debug|x64.Build.0 = Debug|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Debug|x86.Build.0 = Debug|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Release|x64.ActiveCfg = Release|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Release|x64.Build.0 = Release|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Release|x86.ActiveCfg = Release|Any CPU
+		{7B336138-6DEA-4550-AE7F-B7D0342EB19E}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
