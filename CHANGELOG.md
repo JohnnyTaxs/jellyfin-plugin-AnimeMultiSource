@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.0.2 - 2026-12-05
+- Without the anime-lists API, season AniList ids now come from Fribb's TVDB mapping (series TVDB id + TVDB season) before AniList's sequel chain, which looped on spin-offs (Slime, SAO, KONOSUBA…) and drifted by one where AniList splits a season into cours (Re:ZERO, Mushoku Tensei, Seven Deadly Sins…). A refresh with "replace all metadata" of the affected seasons rewrites their ids.
+
 ## 1.2.0.1 - 2026-10-27
 - Movie artwork now goes through the image-host allowlist: AniList cover/banner and Fanart.tv movie URLs are filtered before they are returned, and AniList movie images download through the validating client.
 - The Kitsu parental-rating fallback and the per-episode rating lookup now honor cancellation, and a cancelled request no longer counts as a Kitsu failure.
