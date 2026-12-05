@@ -203,7 +203,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             if (string.IsNullOrWhiteSpace(overview))
             {
-                overview = seasonDetail.Description;
+                overview = DescriptionText.StripHtmlOrNull(seasonDetail.Description);
             }
 
             // Season 0 is one folder for unrelated OVAs/specials; one entry's metadata must not
