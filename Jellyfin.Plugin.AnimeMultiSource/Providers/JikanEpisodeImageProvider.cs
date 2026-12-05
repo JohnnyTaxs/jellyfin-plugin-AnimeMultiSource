@@ -120,13 +120,15 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 throw;
             }
+            catch (Exception ex) when (ex is TimeoutException or HttpRequestException)
+            {
+                // Expected network failure: RecordJikanResult already logs it once with its reason.
+                ApiService.RecordJikanResult(false, context, ex.Message, _logger);
+                _logger.LogDebug("Jikan episode image lookup failed for MAL {MalId} episode {EpisodeNumber}: {Reason}", malId, episode.IndexNumber, ex.Message);
+                return Array.Empty<RemoteImageInfo>();
+            }
             catch (Exception ex)
             {
-                if (ex is TimeoutException or HttpRequestException)
-                {
-                    ApiService.RecordJikanResult(false, context, ex.Message, _logger);
-                }
-
                 _logger.LogWarning(ex, "Jikan episode image lookup failed for MAL {MalId} episode {EpisodeNumber}", malId, episode.IndexNumber);
                 return Array.Empty<RemoteImageInfo>();
             }
