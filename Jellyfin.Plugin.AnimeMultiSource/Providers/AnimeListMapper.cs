@@ -193,7 +193,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
         }
 
-        private List<AnimeMapping> ParseMappings(string json, string sourceName)
+        internal List<AnimeMapping> ParseMappings(string json, string sourceName)
         {
             using var document = JsonDocument.Parse(json);
             if (document.RootElement.ValueKind != JsonValueKind.Array)
