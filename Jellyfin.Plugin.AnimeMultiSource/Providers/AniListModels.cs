@@ -83,6 +83,26 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         /// <summary>Main studios (<c>studios(isMain: true)</c>). Null in cache entries written before this field existed.</summary>
         [JsonPropertyName("studios")]
         public AniListStudioConnection? Studios { get; set; }
+
+        /// <summary>Tags, the fallback when AniDB gives none (<c>ApiService.GetAniListTags</c>). Null in cache entries written before this field existed.</summary>
+        [JsonPropertyName("tags")]
+        public List<AniListTag>? Tags { get; set; }
+    }
+
+    public class AniListTag
+    {
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+
+        /// <summary>How relevant AniList's users rate the tag for this entry, 0-100.</summary>
+        [JsonPropertyName("rank")]
+        public int? Rank { get; set; }
+
+        [JsonPropertyName("isMediaSpoiler")]
+        public bool? IsMediaSpoiler { get; set; }
+
+        [JsonPropertyName("isGeneralSpoiler")]
+        public bool? IsGeneralSpoiler { get; set; }
     }
 
     public class AniListStudioConnection

@@ -47,6 +47,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static int _aniListWindowCount;
         private static DateTimeOffset _aniListWindowStart = DateTimeOffset.UtcNow;
         private const int AniListMaxPerMinute = 30;
+        private const int AniListTagMinRank = 60;
         private static readonly TimeSpan AniListCacheDuration = TimeSpan.FromDays(30);
         private static readonly ConcurrentDictionary<int, AniListCacheEntry<AniListMedia>> _aniListMediaCache = new();
         private static readonly ConcurrentDictionary<int, AniListCacheEntry<AniListSeasonDetail>> _aniListSeasonCache = new();
@@ -293,6 +294,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                         coverImage { extraLarge large }
                         bannerImage
                         studios(isMain: true) { nodes { name } }
+                        tags { name rank isMediaSpoiler isGeneralSpoiler }
                     }
                 }";
 
@@ -372,6 +374,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                             }
                             status
                             studios(isMain: true) { nodes { name } }
+                            tags { name rank isMediaSpoiler isGeneralSpoiler }
                             relations {
                                 edges {
                                     relationType
@@ -1125,6 +1128,30 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             return studios;
+        }
+
+        /// <summary>
+        /// AniList's tags, the stand-in when AniDB gives none (no AniDB id, an empty answer, AniDB paused or failing):
+        /// only tags AniList's users rank at least <see cref="AniListTagMinRank"/>% relevant, never spoilers, through the
+        /// same <see cref="TagFilterService"/> as AniDB's. Empty for cache entries written before tags were fetched.
+        /// </summary>
+        public List<string> GetAniListTags(AniListMedia? aniListData)
+        {
+            if (aniListData?.Tags == null)
+            {
+                return new List<string>();
+            }
+
+            var names = aniListData.Tags
+                .Where(t => t != null
+                    && t.Rank >= AniListTagMinRank
+                    && t.IsMediaSpoiler != true
+                    && t.IsGeneralSpoiler != true
+                    && !string.IsNullOrWhiteSpace(t.Name))
+                .Select(t => t.Name!)
+                .ToList();
+
+            return _tagFilterService.FilterTags(names);
         }
 
         public async Task<List<PersonInfo>> GetPeopleAsync(long anilistId, long malId, CancellationToken cancellationToken = default)
