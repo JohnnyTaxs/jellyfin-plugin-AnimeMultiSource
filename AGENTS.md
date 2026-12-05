@@ -109,12 +109,13 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
   - TMDB: conservative spacing and HTTP 429 retries.
 - Only return image URLs that pass `ImageUrlValidator`; do not add arbitrary remote image hosts.
 - Preserve TVDB continuation-host validation and incomplete-list handling.
-- AniList/AniDB caches are 30 days. Caps are:
+- AniList caches are 30 days. AniDB answers are fresh for 5 days (the tag-refresh task's 7-day stage relies on that) and empty-tag answers for 24 h; the persistent file keeps entries up to 30 days, and an expired AniDB entry is the fallback while AniDB is paused or failing. Caps are:
   - AniList media/season/root: 5,000 each.
   - AniList people: 20,000.
   - AniDB: 5,000.
 - Persistent cache is `provider-cache.json`; restore and store paths must enforce the same TTL and caps.
 - Keep `ApiService.TrimCaches()` working from the scheduled tag-refresh task.
+- AniDB bans: a `banned` answer pauses AniDB for 24 h (doubling up to 72 h on a repeat), because the ban decays only about a day after the last access and every access extends it; asking for the same anime twice in a day can itself ban. 429/503-style limits keep the short Retry-After/15-minute pause. The pause is stored in `provider-cache.json` (written atomically) so a restart does not forget it. Never fetch the same aid twice a day, and re-check the cache after the AniDB gate.
 
 ### Fribb mappings
 
