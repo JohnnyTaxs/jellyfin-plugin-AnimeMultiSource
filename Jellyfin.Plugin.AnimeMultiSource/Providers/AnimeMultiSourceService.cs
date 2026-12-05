@@ -215,7 +215,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             metadata.CommunityRating = primaryJikan?.Score ?? (aniList?.AverageScore / 10.0);
-            metadata.Overview = primaryJikan?.Synopsis ?? (aniList?.Description != null ? StripAnimeScheduleHtml(aniList.Description) : null);
+            metadata.Overview = primaryJikan?.Synopsis ?? DescriptionText.StripHtmlOrNull(aniList?.Description);
             metadata.ReleaseDate = primaryJikan?.Aired?.From ?? ToDate(aniList?.StartDate);
             metadata.EndDate = primaryJikan?.Aired?.To ?? ToDate(aniList?.EndDate);
             metadata.Year = metadata.ReleaseDate?.Year ?? aniList?.StartDate?.Year ?? queryYear;
@@ -800,13 +800,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             metadata.CommunityRating = primaryJikan?.Score ?? (aniListPrimary?.AverageScore / 10.0);
 
             // Overview - prefer Jikan, fallback to AniList, then AnimeSchedule.net (when configured)
-            metadata.Overview = primaryJikan?.Synopsis ?? aniListPrimary?.Description;
+            metadata.Overview = primaryJikan?.Synopsis ?? DescriptionText.StripHtmlOrNull(aniListPrimary?.Description);
             if (string.IsNullOrWhiteSpace(metadata.Overview) && rootAniListId.HasValue)
             {
                 var scheduleDetail = await GetAnimeScheduleDetailAsync(config, rootAniListId.Value);
                 if (!string.IsNullOrWhiteSpace(scheduleDetail?.Description))
                 {
-                    metadata.Overview = StripAnimeScheduleHtml(scheduleDetail!.Description!);
+                    metadata.Overview = DescriptionText.StripHtml(scheduleDetail!.Description!);
                 }
             }
 
@@ -1112,13 +1112,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 _logger.LogWarning(ex, "Failed to fetch AnimeSchedule detail for AniList id {AniListId}", aniListId);
                 return null;
             }
-        }
-
-        private static string StripAnimeScheduleHtml(string input)
-        {
-            var text = Regex.Replace(input, @"<br\s*/?>", "\n", RegexOptions.IgnoreCase);
-            text = Regex.Replace(text, "<.*?>", string.Empty);
-            return System.Net.WebUtility.HtmlDecode(text).Trim();
         }
 
         private string GetConfiguredOriginalTitle(JikanAnime? jikanData, AniListMedia? aniListData, Configuration.PluginConfiguration config)
