@@ -94,6 +94,7 @@ Release notes are extracted from the matching `CHANGELOG.md` section. `build.yam
 - Episode stills order is TVDB → Jikan/MAL → Kitsu → TMDB. Keep the standalone Jikan provider working.
 - TMDB accepts either a v3 API key or a v4 Read Access Token. Tokens beginning with `eyJ` must use `Authorization: Bearer`; v3 keys use `api_key`.
 - Season metadata must use the selected season's own IDs, not blindly reuse the season-1 root.
+- `SeasonEntryResolver` places a season (1+) in this order: the anime-lists API when enabled; then Fribb's mapping (rows with the series' TVDB id and `season.tvdb` = the season, smallest `episode_offset` first, only when those rows include the series' AniList id); AniList's sequel chain last. The chain loops on spin-offs (Tensura Nikki) and drifts by one where AniList splits a TVDB season into cours, so it must stay the last resort. Use the series' TVDB id only (`SeriesProviderIds`), never a season's or episode's own `Tvdb` id.
 - Specials/Season 0 must not inherit one OVA's title, overview, or IDs for the whole season.
 - Do not break localized season-folder parsing or exclusion handling for virtual seasons.
 

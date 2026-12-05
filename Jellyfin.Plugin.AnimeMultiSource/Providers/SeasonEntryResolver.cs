@@ -26,25 +26,50 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         /// <summary>The anime-lists API named the entry (as opposed to AniList's sequel chain).</summary>
         public bool FromApi { get; set; }
+
+        /// <summary>Fribb's mapping placed the entry in the series' TVDB layout (the API was off or had no answer).</summary>
+        public bool FromMapping { get; set; }
     }
 
     /// <summary>
     /// Season N of "Maria Holic" is the entry "Maria Holic Alive". The anime-lists API says which entry that is the way
-    /// TVDB/TMDb number it; only when it has no answer is AniList's sequel chain followed.
+    /// TVDB/TMDb number it. When it is off or has no answer, Fribb's mapping (the series' TVDB id and the TVDB season of
+    /// each entry) says the same; only when neither knows the season is AniList's sequel chain followed, which loops on
+    /// spin-offs and drifts by one wherever AniList splits a TVDB season into several entries.
     /// </summary>
     public sealed class SeasonEntryResolver
     {
-        private static readonly ConcurrentDictionary<(long Series, int Season), (DateTimeOffset At, SeasonEntry? Entry)> Cache = new();
+        private static readonly ConcurrentDictionary<(long Series, long Tvdb, int Season), (DateTimeOffset At, SeasonEntry? Entry)> Cache = new();
         private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(6);
         private static readonly TimeSpan MissCacheDuration = TimeSpan.FromMinutes(10);
 
         private readonly AnimeListsApiClient _apiClient;
         private readonly ApiService _apiService;
+        private readonly AnimeListMapper _mapper;
 
-        public SeasonEntryResolver(AnimeListsApiClient apiClient, ApiService apiService)
+        public SeasonEntryResolver(AnimeListsApiClient apiClient, ApiService apiService, AnimeListMapper mapper)
         {
             _apiClient = apiClient;
             _apiService = apiService;
+            _mapper = mapper;
+        }
+
+        /// <summary>Pure: the entry Fribb's mapping row names for a season, or null without a row or an AniList id.</summary>
+        public static SeasonEntry? FromMapping(AnimeMapping? mapping)
+        {
+            if (mapping?.anilist_id is not long aniListId)
+            {
+                return null;
+            }
+
+            return new SeasonEntry
+            {
+                AniListId = aniListId,
+                MalId = mapping.mal_id,
+                KitsuId = mapping.kitsu_id,
+                OwnsEntry = true,
+                FromMapping = true
+            };
         }
 
         /// <summary>Pure: the entry an API franchise names for a season, or null when it does not have that season.</summary>
@@ -73,17 +98,18 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         }
 
         /// <summary>
-        /// The entry for a season of the series whose AniList id is given. Season 0 (specials) has no single entry of its
-        /// own and is not resolved here. Null when neither the API nor AniList's chain has the season.
+        /// The entry for a season of the series whose AniList id is given (and TVDB id, when known). Season 0 (specials) has
+        /// no single entry of its own and is not resolved here. Null when neither the API, Fribb's mapping nor AniList's
+        /// chain has the season.
         /// </summary>
-        public async Task<SeasonEntry?> ResolveAsync(string? apiUrl, long seriesAniListId, int seasonNumber, CancellationToken cancellationToken)
+        public async Task<SeasonEntry?> ResolveAsync(string? apiUrl, long seriesAniListId, long? seriesTvdbId, int seasonNumber, CancellationToken cancellationToken)
         {
             if (seasonNumber < 1 || seriesAniListId <= 0)
             {
                 return null;
             }
 
-            var key = (seriesAniListId, seasonNumber);
+            var key = (seriesAniListId, seriesTvdbId ?? 0, seasonNumber);
             if (Cache.TryGetValue(key, out var cached)
                 && DateTimeOffset.UtcNow - cached.At < (cached.Entry != null ? CacheDuration : MissCacheDuration))
             {
@@ -97,19 +123,38 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 entry = FromFranchise(franchise, seasonNumber);
             }
 
+            if (entry == null && seriesTvdbId is long tvdbId && tvdbId > 0)
+            {
+                entry = await FromFribbAsync(tvdbId, seriesAniListId, seasonNumber).ConfigureAwait(false);
+            }
+
             if (entry == null && seriesAniListId <= int.MaxValue)
             {
-                var detail = await _apiService.GetSeasonByNumberAsync((int)seriesAniListId, seasonNumber).ConfigureAwait(false);
+                var detail = await _apiService.GetSeasonByNumberAsync((int)seriesAniListId, seasonNumber, cancellationToken).ConfigureAwait(false);
                 if (detail != null)
                 {
                     entry = new SeasonEntry { AniListId = detail.AniListId, MalId = detail.MalId, OwnsEntry = true };
                 }
             }
 
-            // An answer from AniList's chain while the API was supposed to answer (it was down) is only a stand-in: keep it briefly.
+            // An answer from Fribb or AniList's chain while the API was supposed to answer (it was down) is only a stand-in: keep it briefly.
             var standIn = entry != null && !entry.FromApi && !string.IsNullOrWhiteSpace(apiUrl);
             Cache[key] = (standIn ? DateTimeOffset.UtcNow - (CacheDuration - MissCacheDuration) : DateTimeOffset.UtcNow, entry);
             return entry;
+        }
+
+        private async Task<SeasonEntry?> FromFribbAsync(long tvdbSeriesId, long seriesAniListId, int seasonNumber)
+        {
+            try
+            {
+                await _mapper.LoadAnimeListsAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The mapper logs the failure and backs off; an earlier good mapping set (if any) is still used below.
+            }
+
+            return FromMapping(_mapper.GetSeasonMapping(tvdbSeriesId, seasonNumber, seriesAniListId));
         }
     }
 }

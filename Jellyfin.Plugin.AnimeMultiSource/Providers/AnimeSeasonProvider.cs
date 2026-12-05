@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -50,10 +51,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var httpClient = new HttpClient(httpClientHandler);
             _apiService = new ApiService(httpClient, logger);
             _animeListsApiClient = new AnimeListsApiClient(httpClient, logger);
-            _seasonEntryResolver = new SeasonEntryResolver(_animeListsApiClient, _apiService);
+            _animeListMapper = new AnimeListMapper(httpClient, logger);
+            _seasonEntryResolver = new SeasonEntryResolver(_animeListsApiClient, _apiService, _animeListMapper);
             _entryDetails = new EntryDetailsLoader(_apiService, logger);
             _plexMatchParser = new PlexMatchParser(logger);
-            _animeListMapper = new AnimeListMapper(httpClient, logger);
             _tagFilterService = new TagFilterService();
         }
 
@@ -97,9 +98,16 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // names is the season (Maria Holic season 2 = "Maria Holic Alive"). A season it marks as inferred (one long
             // entry split into several seasons, like the nine Dragon Ball Z sagas) shares the entry with its neighbours:
             // it takes the entry's rating, genres, studios and people, but not its title, overview or ids. Only when the API
-            // has no answer is the season found by following AniList's sequel links.
+            // has no answer (or is off) is the season placed from Fribb's mapping, by the series' TVDB id and each entry's TVDB
+            // season; AniList's sequel links are the last resort.
+            // Only the series' own TVDB id: a season's Tvdb id is the TVDB id of that season.
+            long? seriesTvdbId = info.SeriesProviderIds != null
+                && TryGetValueIgnoreCase(info.SeriesProviderIds, MetadataProvider.Tvdb.ToString(), out var seriesTvdbValue)
+                && long.TryParse(seriesTvdbValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedTvdbId)
+                    ? parsedTvdbId
+                    : null;
             var entry = seasonNumber >= 1
-                ? await _seasonEntryResolver.ResolveAsync(_config.EffectiveAnimeListsApiUrl, baseAniListId.Value, seasonNumber, cancellationToken)
+                ? await _seasonEntryResolver.ResolveAsync(_config.EffectiveAnimeListsApiUrl, baseAniListId.Value, seriesTvdbId, seasonNumber, cancellationToken)
                 : null;
             var apiDecided = entry?.FromApi == true;
 
