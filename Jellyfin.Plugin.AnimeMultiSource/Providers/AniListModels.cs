@@ -79,6 +79,22 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         [JsonPropertyName("idMal")]
         public int? IdMal { get; set; }
+
+        /// <summary>Main studios (<c>studios(isMain: true)</c>). Null in cache entries written before this field existed.</summary>
+        [JsonPropertyName("studios")]
+        public AniListStudioConnection? Studios { get; set; }
+    }
+
+    public class AniListStudioConnection
+    {
+        [JsonPropertyName("nodes")]
+        public List<AniListStudio>? Nodes { get; set; }
+    }
+
+    public class AniListStudio
+    {
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
     }
 
     /// <summary>
