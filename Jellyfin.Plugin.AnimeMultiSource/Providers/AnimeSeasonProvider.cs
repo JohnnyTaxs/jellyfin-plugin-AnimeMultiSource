@@ -330,10 +330,21 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 result.People = details.People;
             }
 
-            // Tags come from AniDB only, through the same filter as the show.
+            // Tags come from AniDB, through the same filter as the show; the season entry's AniList tags when AniDB gives
+            // none. The two are never merged.
             if (_config.EnableAniDbTags && tagsAniListId is long id && id <= int.MaxValue)
             {
-                season.Tags = (await GetSeasonTagsAsync((int)id, cancellationToken)).ToArray();
+                var tags = await GetSeasonTagsAsync((int)id, cancellationToken);
+                if (tags.Count == 0)
+                {
+                    tags = _apiService.GetAniListTags(details.AniList);
+                    if (tags.Count > 0)
+                    {
+                        _logger.LogInformation("No AniDB tags for {Name} (AniList {AniListId}); using {Count} AniList tags instead", season.Name, id, tags.Count);
+                    }
+                }
+
+                season.Tags = tags.ToArray();
             }
         }
 
