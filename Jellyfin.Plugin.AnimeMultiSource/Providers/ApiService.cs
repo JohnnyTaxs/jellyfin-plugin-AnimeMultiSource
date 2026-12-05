@@ -28,7 +28,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static readonly ConcurrentDictionary<long, AniDbCacheEntry> _aniDbCache = new();
         private static readonly TimeSpan AniDbCacheDuration = TimeSpan.FromDays(5);
         // AniDB often has no tags yet for a newly released show; that empty answer must not hide the tags for days once they appear.
-        private static readonly TimeSpan AniDbEmptyTagsCacheDuration = TimeSpan.FromHours(6);
+        // Still at least a day: AniDB may ban a client that asks for the same anime more than once a day.
+        private static readonly TimeSpan AniDbEmptyTagsCacheDuration = TimeSpan.FromHours(24);
         private static readonly object AniDbRateLock = new();
         // AniDB counts requests globally. Serialize the whole request so concurrent metadata and
         // episode-image lookups can't both observe the same "last request" timestamp and burst.
@@ -68,7 +69,19 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static readonly object AniDbBanLock = new();
         private static DateTimeOffset _aniDbBanUntil = DateTimeOffset.MinValue;
         private static string _aniDbBanReason = string.Empty;
-        private static readonly TimeSpan AniDbBanBackoff = TimeSpan.FromMinutes(15);
+        private static TimeSpan _aniDbPauseLength = TimeSpan.Zero;
+        private static bool _aniDbPauseIsBan;
+        private static bool _aniDbPauseLogged;
+        // The last real ban, kept after it ends so that a new ban soon after it doubles the pause.
+        private static DateTimeOffset _aniDbLastBanUntil = DateTimeOffset.MinValue;
+        private static TimeSpan _aniDbLastBanLength = TimeSpan.Zero;
+        // HTTP 403/429/503 or a "slow down"-style notice: a short pause (or the server's Retry-After).
+        private static readonly TimeSpan AniDbRateLimitBackoff = TimeSpan.FromMinutes(15);
+        // AniDB's "banned" answer: the ban decays about 24 h after the LAST access, and any access
+        // while banned extends it, so stay away a full day, doubling (up to 72 h) on a repeat ban.
+        private static readonly TimeSpan AniDbBanInitialPause = TimeSpan.FromHours(24);
+        private static readonly TimeSpan AniDbBanMaxPause = TimeSpan.FromHours(72);
+        private static readonly TimeSpan AniDbBanRepeatWindow = TimeSpan.FromHours(24);
         // Derived from the running assembly so it can never go stale like the old hardcoded
         // "v0.0.1.3" did - a quick way to confirm which build's code is actually executing.
         private static readonly string VersionTag = $"v{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}";
@@ -1413,50 +1426,42 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             int rateLimitMs = 2000,
             CancellationToken cancellationToken = default)
         {
-            var now = DateTimeOffset.UtcNow;
-
             EnsurePersistentCacheLoaded();
 
-            if (_aniDbCache.TryGetValue(anidbId, out var cached) &&
-                now - cached.CachedAt < (cached.Tags.Count == 0 ? AniDbEmptyTagsCacheDuration : AniDbCacheDuration))
+            if (TryGetFreshAniDbCache(anidbId, out var cachedData))
             {
-                _logger.LogInformation("AniDB cache hit for ID {AniDbId} (age: {Age:F1} minutes)", anidbId, (now - cached.CachedAt).TotalMinutes);
-                return (new List<string>(cached.Tags), cached.MainTitle);
+                return cachedData;
             }
 
             if (IsAniDbTemporarilyBanned(out var remainingBan, out var banReason))
             {
-                _logger.LogWarning("AniDB requests paused until {BanUntil:u} (remaining {Remaining:F1} minutes) because {Reason}", now + remainingBan, remainingBan.TotalMinutes, banReason);
-                return (new List<string>(), null);
+                LogAniDbPaused(remainingBan, banReason);
+                return GetStaleAniDbData(anidbId);
             }
 
-            _aniDbCache.TryRemove(anidbId, out _);
-
+            // A stale entry stays in the cache until a fresh answer replaces it: it is the
+            // fallback when AniDB is paused, fails, or answers with a ban.
             var tags = new List<string>();
             string? mainTitle = null;
+            var fetched = false;
 
             await AniDbRequestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var rateContext = GetAniDbRateLimitContext(rateLimitMs);
-                var timeSinceLastRequest = DateTime.UtcNow - _lastAniDbRequest;
-                var waitMs = Math.Max(0, rateContext.EffectiveRateLimitMs - (int)timeSinceLastRequest.TotalMilliseconds);
-                if (waitMs > 0)
+                // While this caller waited on the gate, another one (series and season providers
+                // ask for the same aid) may have fetched this anime or been told AniDB is banning us.
+                if (TryGetFreshAniDbCache(anidbId, out cachedData))
                 {
-                    _logger.LogInformation("AniDB rate limiting: waiting {WaitMs} ms before request #{RequestNumber} (mode: {Mode}, date: {Date})",
-                        waitMs,
-                        rateContext.RequestNumber,
-                        rateContext.IsSlowMode ? "slow" : "fast",
-                        rateContext.Date.ToString("yyyy-MM-dd"));
-                    await Task.Delay(waitMs, cancellationToken);
+                    return cachedData;
                 }
-                else
+
+                if (IsAniDbTemporarilyBanned(out remainingBan, out banReason))
                 {
-                    _logger.LogDebug("AniDB rate limiting: no wait needed before request #{RequestNumber} (mode: {Mode}, date: {Date})",
-                        rateContext.RequestNumber,
-                        rateContext.IsSlowMode ? "slow" : "fast",
-                        rateContext.Date.ToString("yyyy-MM-dd"));
+                    LogAniDbPaused(remainingBan, banReason);
+                    return GetStaleAniDbData(anidbId);
                 }
+
+                await WaitForAniDbRequestSlotAsync(rateLimitMs, cancellationToken).ConfigureAwait(false);
 
                 // AniDB HTTP API URL
                 var url = $"http://api.anidb.net:9001/httpapi?request=anime&client={clientName}&clientver={clientVersion}&protover=1&aid={anidbId}";
@@ -1468,9 +1473,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 if (IsAniDbRateLimited(response))
                 {
-                    var backoff = GetRetryAfterDelay(response, AniDbBanBackoff);
-                    SetAniDbBan($"AniDB rate-limit response ({(int)response.StatusCode} {response.StatusCode})", backoff);
-                    return (tags, mainTitle);
+                    var backoff = GetRetryAfterDelay(response, AniDbRateLimitBackoff);
+                    SetAniDbRateLimitPause($"AniDB rate-limit response ({(int)response.StatusCode} {response.StatusCode})", backoff);
+                    return GetStaleAniDbData(anidbId);
                 }
 
                 if (response.IsSuccessStatusCode)
@@ -1505,8 +1510,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     {
                         var snippet = xmlContent.Substring(0, Math.Min(xmlContent.Length, 160));
                         _logger.LogWarning("AniDB response looked like a ban/limit notice. First 160 chars: {Snippet}", snippet);
-                        SetAniDbBan("AniDB response contained ban/limit notice", AniDbBanBackoff);
-                        return (tags, mainTitle);
+                        HandleAniDbNotice(xmlContent);
+                        return GetStaleAniDbData(anidbId);
                     }
 
                     // Parse XML response
@@ -1542,18 +1547,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                         TrimAniDbCache();
                         _logger.LogInformation("AniDB cache stored for ID {AniDbId} with {TagCount} tags and title '{MainTitle}'", anidbId, tags.Count, mainTitle);
                         PersistCachesToDiskSafe();
+                        fetched = true;
                     }
                 }
                 else
                 {
+                    // Rate-limit statuses (403/429/503) already returned above.
                     _logger.LogWarning("AniDB API returned status code: {StatusCode}", response.StatusCode);
-
-                    // Proactively back off on server busy/ban responses
-                    if (IsAniDbRateLimited(response))
-                    {
-                        var backoff = GetRetryAfterDelay(response, AniDbBanBackoff);
-                        SetAniDbBan("AniDB non-success rate-limit response", backoff);
-                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1569,7 +1569,59 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 AniDbRequestGate.Release();
             }
 
-            return (tags, mainTitle);
+            return fetched ? (tags, mainTitle) : GetStaleAniDbData(anidbId);
+        }
+
+        private bool TryGetFreshAniDbCache(long anidbId, out (List<string> Tags, string? MainTitle) data)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (_aniDbCache.TryGetValue(anidbId, out var cached) &&
+                now - cached.CachedAt < (cached.Tags.Count == 0 ? AniDbEmptyTagsCacheDuration : AniDbCacheDuration))
+            {
+                _logger.LogInformation("AniDB cache hit for ID {AniDbId} (age: {Age:F1} minutes)", anidbId, (now - cached.CachedAt).TotalMinutes);
+                data = (new List<string>(cached.Tags), cached.MainTitle);
+                return true;
+            }
+
+            data = default;
+            return false;
+        }
+
+        // An expired entry (still within the persistent cache's 30 days) is better than nothing
+        // when AniDB can't be asked.
+        private (List<string> Tags, string? MainTitle) GetStaleAniDbData(long anidbId)
+        {
+            if (_aniDbCache.TryGetValue(anidbId, out var cached))
+            {
+                _logger.LogDebug("Using stale AniDB cache for ID {AniDbId} (age: {Age:F1} hours)", anidbId, (DateTimeOffset.UtcNow - cached.CachedAt).TotalHours);
+                return (new List<string>(cached.Tags), cached.MainTitle);
+            }
+
+            return (new List<string>(), null);
+        }
+
+        // Caller must hold AniDbRequestGate.
+        private async Task WaitForAniDbRequestSlotAsync(int rateLimitMs, CancellationToken cancellationToken)
+        {
+            var rateContext = GetAniDbRateLimitContext(rateLimitMs);
+            var timeSinceLastRequest = DateTime.UtcNow - _lastAniDbRequest;
+            var waitMs = Math.Max(0, rateContext.EffectiveRateLimitMs - (int)timeSinceLastRequest.TotalMilliseconds);
+            if (waitMs > 0)
+            {
+                _logger.LogInformation("AniDB rate limiting: waiting {WaitMs} ms before request #{RequestNumber} (mode: {Mode}, date: {Date})",
+                    waitMs,
+                    rateContext.RequestNumber,
+                    rateContext.IsSlowMode ? "slow" : "fast",
+                    rateContext.Date.ToString("yyyy-MM-dd"));
+                await Task.Delay(waitMs, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                _logger.LogDebug("AniDB rate limiting: no wait needed before request #{RequestNumber} (mode: {Mode}, date: {Date})",
+                    rateContext.RequestNumber,
+                    rateContext.IsSlowMode ? "slow" : "fast",
+                    rateContext.Date.ToString("yyyy-MM-dd"));
+            }
         }
 
         // Helper method to check if data is gzipped
@@ -1597,17 +1649,44 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         }
 
         // Also update the TestAniDbConnectionAsync method to handle compression:
-        public async Task<bool> TestAniDbConnectionAsync(string clientName, string clientVersion)
+        public async Task<bool> TestAniDbConnectionAsync(string clientName, string clientVersion, CancellationToken cancellationToken = default)
         {
+            EnsurePersistentCacheLoaded();
+
+            // Any access while banned extends AniDB's ban: a test must not knock on the door either.
+            if (IsAniDbTemporarilyBanned(out var remainingBan, out var banReason))
+            {
+                _logger.LogWarning("AniDB API connection test skipped: requests paused until {BanUntil:u} (remaining {Remaining:F1} hours) because {Reason}", DateTimeOffset.UtcNow + remainingBan, remainingBan.TotalHours, banReason);
+                return false;
+            }
+
+            await AniDbRequestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                if (IsAniDbTemporarilyBanned(out remainingBan, out banReason))
+                {
+                    _logger.LogWarning("AniDB API connection test skipped: requests paused until {BanUntil:u} (remaining {Remaining:F1} hours) because {Reason}", DateTimeOffset.UtcNow + remainingBan, remainingBan.TotalHours, banReason);
+                    return false;
+                }
+
+                await WaitForAniDbRequestSlotAsync(2000, cancellationToken).ConfigureAwait(false);
+
                 // Test with a known working anime (Natsume's Book of Friends - AniDB ID 5787)
                 var testUrl = $"http://api.anidb.net:9001/httpapi?request=anime&client={clientName}&clientver={clientVersion}&protover=1&aid=5787";
 
-                using var response = await _httpClient.GetAsync(testUrl);
+                using var response = await _httpClient.GetAsync(testUrl, cancellationToken).ConfigureAwait(false);
+                _lastAniDbRequest = DateTime.UtcNow;
+
+                if (IsAniDbRateLimited(response))
+                {
+                    var backoff = GetRetryAfterDelay(response, AniDbRateLimitBackoff);
+                    SetAniDbRateLimitPause($"AniDB rate-limit response ({(int)response.StatusCode} {response.StatusCode})", backoff);
+                    return false;
+                }
+
                 if (response.IsSuccessStatusCode)
                 {
-                    byte[] responseData = await response.Content.ReadAsByteArrayAsync();
+                    byte[] responseData = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
                     string content;
 
                     if (IsGzipped(responseData))
@@ -1619,7 +1698,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                         content = System.Text.Encoding.UTF8.GetString(responseData);
                     }
 
-                    if (!string.IsNullOrEmpty(content) && content.Contains("<anime>"))
+                    if (ContainsAniDbBanMessage(content))
+                    {
+                        HandleAniDbNotice(content);
+                        return false;
+                    }
+
+                    if (!string.IsNullOrEmpty(content) && content.Contains("<anime"))
                     {
                         _logger.LogInformation("AniDB API connection test successful");
                         return true;
@@ -1629,10 +1714,18 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 _logger.LogWarning("AniDB API connection test failed. Status: {StatusCode}", response.StatusCode);
                 return false;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "AniDB API connection test failed with exception");
                 return false;
+            }
+            finally
+            {
+                AniDbRequestGate.Release();
             }
         }
 
@@ -1756,18 +1849,157 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
         }
 
-        private void SetAniDbBan(string reason, TimeSpan duration)
+        // One Warning per pause (the first skipped lookup, also after a restart); the rest at Debug.
+        private void LogAniDbPaused(TimeSpan remaining, string reason)
+        {
+            bool first;
+            lock (AniDbBanLock)
+            {
+                first = !_aniDbPauseLogged;
+                _aniDbPauseLogged = true;
+            }
+
+            _logger.Log(
+                first ? LogLevel.Warning : LogLevel.Debug,
+                "AniDB requests paused until {BanUntil:u} (remaining {Remaining:F1} hours) because {Reason}; AniDB lookups are skipped until then",
+                DateTimeOffset.UtcNow + remaining,
+                remaining.TotalHours,
+                reason);
+        }
+
+        // A "banned" notice is a real ban (long pause); any other limit notice is a rate limit.
+        private void HandleAniDbNotice(string content)
+        {
+            if (IsAniDbBannedNotice(content))
+            {
+                SetAniDbBan("AniDB answered that this client is banned");
+            }
+            else
+            {
+                SetAniDbRateLimitPause("AniDB response contained a rate-limit notice", AniDbRateLimitBackoff);
+            }
+        }
+
+        private static bool IsAniDbBannedNotice(string content)
+        {
+            var lowered = content.ToLowerInvariant();
+            return lowered.Contains("banned") ||
+                   lowered.Contains("temporary ban") ||
+                   lowered.Contains("permanent ban");
+        }
+
+        private void SetAniDbBan(string reason)
         {
             lock (AniDbBanLock)
             {
-                var until = DateTimeOffset.UtcNow + duration;
-                if (until > _aniDbBanUntil)
+                var now = DateTimeOffset.UtcNow;
+                var length = AniDbBanInitialPause;
+                if (_aniDbLastBanLength > TimeSpan.Zero && now - _aniDbLastBanUntil < AniDbBanRepeatWindow)
                 {
-                    _aniDbBanUntil = until;
+                    var doubled = TimeSpan.FromTicks(_aniDbLastBanLength.Ticks * 2);
+                    length = doubled > AniDbBanMaxPause ? AniDbBanMaxPause : doubled;
                 }
 
+                _aniDbLastBanUntil = now + length;
+                _aniDbLastBanLength = length;
+                ApplyAniDbPauseLocked(now, reason, length, isBan: true);
+            }
+
+            PersistCachesToDiskSafe();
+        }
+
+        private void SetAniDbRateLimitPause(string reason, TimeSpan duration)
+        {
+            lock (AniDbBanLock)
+            {
+                ApplyAniDbPauseLocked(DateTimeOffset.UtcNow, reason, duration, isBan: false);
+            }
+
+            PersistCachesToDiskSafe();
+        }
+
+        // Caller must hold AniDbBanLock. A shorter pause never cuts a longer one short.
+        private void ApplyAniDbPauseLocked(DateTimeOffset now, string reason, TimeSpan duration, bool isBan)
+        {
+            var until = now + duration;
+            if (until > _aniDbBanUntil)
+            {
+                _aniDbBanUntil = until;
                 _aniDbBanReason = reason;
-                _logger.LogWarning("AniDB ban/backoff set for {Duration:F1} minutes due to {Reason}. Next attempt after {BanUntil:u}", duration.TotalMinutes, reason, _aniDbBanUntil);
+                _aniDbPauseLength = duration;
+                _aniDbPauseIsBan = isBan;
+                _aniDbPauseLogged = false;
+            }
+
+            _logger.LogWarning(
+                "AniDB {Kind} pause set for {Duration:F1} hours due to {Reason}. Next attempt after {BanUntil:u}",
+                isBan ? "ban" : "rate-limit",
+                duration.TotalHours,
+                reason,
+                _aniDbBanUntil);
+        }
+
+        private AniDbPauseState? CaptureAniDbPauseState()
+        {
+            lock (AniDbBanLock)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var pauseActive = now < _aniDbBanUntil;
+                var lastBanRelevant = _aniDbLastBanLength > TimeSpan.Zero && now - _aniDbLastBanUntil < AniDbBanRepeatWindow;
+                if (!pauseActive && !lastBanRelevant)
+                {
+                    return null;
+                }
+
+                return new AniDbPauseState
+                {
+                    Until = pauseActive ? _aniDbBanUntil : (DateTimeOffset?)null,
+                    Reason = pauseActive ? _aniDbBanReason : null,
+                    IsBan = pauseActive && _aniDbPauseIsBan,
+                    LengthMinutes = pauseActive ? _aniDbPauseLength.TotalMinutes : 0,
+                    LastBanUntil = lastBanRelevant ? _aniDbLastBanUntil : (DateTimeOffset?)null,
+                    LastBanLengthMinutes = lastBanRelevant ? _aniDbLastBanLength.TotalMinutes : 0
+                };
+            }
+        }
+
+        private void RestoreAniDbPauseState(AniDbPauseState? state)
+        {
+            if (state == null)
+            {
+                return;
+            }
+
+            lock (AniDbBanLock)
+            {
+                var now = DateTimeOffset.UtcNow;
+
+                if (state.LastBanUntil.HasValue &&
+                    state.LastBanLengthMinutes > 0 &&
+                    now - state.LastBanUntil.Value < AniDbBanRepeatWindow &&
+                    state.LastBanUntil.Value > _aniDbLastBanUntil)
+                {
+                    var lastLength = TimeSpan.FromMinutes(state.LastBanLengthMinutes);
+                    _aniDbLastBanUntil = state.LastBanUntil.Value;
+                    _aniDbLastBanLength = lastLength > AniDbBanMaxPause ? AniDbBanMaxPause : lastLength;
+                }
+
+                // An expired pause is ignored; a corrupt far-future one is capped at the longest pause.
+                if (state.Until.HasValue && state.Until.Value > now && state.Until.Value > _aniDbBanUntil)
+                {
+                    var until = state.Until.Value - now > AniDbBanMaxPause ? now + AniDbBanMaxPause : state.Until.Value;
+                    var length = TimeSpan.FromMinutes(state.LengthMinutes);
+                    _aniDbBanUntil = until;
+                    _aniDbBanReason = string.IsNullOrWhiteSpace(state.Reason) ? "an earlier AniDB ban/limit" : state.Reason!;
+                    _aniDbPauseLength = length > AniDbBanMaxPause ? AniDbBanMaxPause : length;
+                    _aniDbPauseIsBan = state.IsBan;
+                    _aniDbPauseLogged = false;
+                    _logger.LogInformation(
+                        "AniDB {Kind} pause restored from disk: no AniDB requests until {BanUntil:u} because {Reason}",
+                        state.IsBan ? "ban" : "rate-limit",
+                        _aniDbBanUntil,
+                        _aniDbBanReason);
+                }
             }
         }
 
@@ -2234,6 +2466,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 RestoreCache(_aniListSeasonCache, snapshot.AniListSeason, AniListMaxCacheEntries);
                 RestoreCache(_aniListRootCache, snapshot.AniListRoot, AniListMaxCacheEntries);
                 RestoreCache(_aniListPeopleCache, snapshot.AniListPeople, AniListMaxPeopleCacheEntries);
+                RestoreAniDbPauseState(snapshot.AniDbPause);
 
                 _logger.LogInformation("Persistent cache loaded from {Path}", path);
             }
@@ -2276,7 +2509,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
                 AniListPeople = _aniListPeopleCache
                     .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value)
+                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                AniDbPause = CaptureAniDbPauseState()
             };
 
             lock (PersistentCacheLock)
@@ -2287,8 +2521,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     Directory.CreateDirectory(directory);
                 }
 
+                // Write then rename, so a crash mid-write can't leave a truncated cache (and lose the AniDB pause).
                 var json = JsonSerializer.Serialize(snapshot, CacheSerializerOptions);
-                File.WriteAllText(path, json);
+                var tempPath = path + ".tmp";
+                File.WriteAllText(tempPath, json);
+                File.Move(tempPath, path, overwrite: true);
                 _logger.LogDebug("Persistent cache saved to {Path}", path);
             }
         }
@@ -2411,6 +2648,18 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             public Dictionary<int, AniListCacheEntry<AniListSeasonDetail>> AniListSeason { get; set; } = new();
             public Dictionary<int, AniListCacheEntry<int>> AniListRoot { get; set; } = new();
             public Dictionary<int, AniListCacheEntry<List<PersonInfo>>> AniListPeople { get; set; } = new();
+            // Absent in files written by older versions; null when there is no pause to remember.
+            public AniDbPauseState? AniDbPause { get; set; }
+        }
+
+        private sealed class AniDbPauseState
+        {
+            public DateTimeOffset? Until { get; set; }
+            public string? Reason { get; set; }
+            public bool IsBan { get; set; }
+            public double LengthMinutes { get; set; }
+            public DateTimeOffset? LastBanUntil { get; set; }
+            public double LastBanLengthMinutes { get; set; }
         }
 
         private sealed record AniDbCacheEntry(DateTimeOffset CachedAt, List<string> Tags, string? MainTitle = null);
