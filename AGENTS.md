@@ -85,7 +85,7 @@ Use four-part versions: `MAJOR.MINOR.PATCH.BUILD` (for example `1.1.0.4`). Do no
 5. Create and push an annotated tag such as `v1.1.0.4`.
 6. Confirm Build and Release workflows succeed, the release asset exists, and `manifest.json` was updated by the workflow.
 
-Release notes are extracted from the matching `CHANGELOG.md` section. `build.yaml`'s `changelog` is catalog text, not the release-notes source. Do not manually edit `manifest.json` unless recovering a failed release.
+The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <version>`) is the single changelog source: the GitHub release notes, the `changelog` of the version in `manifest.json` (what Jellyfin's catalog shows on the plugin page), and `meta.json`. Write it for a reader of that page. A missing section fails the Build workflow (`create-meta-json.sh`) and the release. Do not manually edit `manifest.json` unless recovering a failed release.
 
 ### Provider behavior
 

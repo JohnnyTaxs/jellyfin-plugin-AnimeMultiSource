@@ -13,5 +13,3 @@ artifacts:
 - "Jellyfin.Plugin.AnimeMultiSource.dll"
 - "plugin.json"
 - "meta.json"
-changelog: >
-  Movie artwork now respects the image-host allowlist, and the Kitsu rating fallback and episode rating lookup honor cancellation. Includes the 1.2.0.0 upstream 1.1.0.5 merge.

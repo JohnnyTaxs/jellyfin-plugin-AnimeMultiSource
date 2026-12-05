@@ -88,7 +88,7 @@ jq -e '
       (.version | type == "string" and length > 0)
       and (.targetAbi | type == "string" and length > 0)
       and (.sourceUrl | type == "string" and startswith("https://"))
-      and (.changelog | type == "string" and startswith("https://"))
+      and (.changelog | type == "string" and length > 0)
       and (.checksum | type == "string" and test("^[0-9A-Fa-f]{32}$"))
       and (.timestamp | type == "string" and length > 0)
     )
