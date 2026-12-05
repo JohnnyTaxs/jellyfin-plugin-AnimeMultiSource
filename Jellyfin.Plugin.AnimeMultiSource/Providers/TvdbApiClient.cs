@@ -151,15 +151,16 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 normalized = $"https:{value}";
             }
+            else if (value.StartsWith("/", StringComparison.Ordinal))
+            {
+                // Before Uri.TryCreate: on Linux/macOS it reads "/banners/..." as an absolute file:// URI.
+                normalized = $"https://artworks.thetvdb.com{value}";
+            }
             else if (Uri.TryCreate(value, UriKind.Absolute, out var absoluteUri))
             {
                 normalized = absoluteUri.Scheme == Uri.UriSchemeHttp || absoluteUri.Scheme == Uri.UriSchemeHttps
                     ? absoluteUri.ToString()
                     : null;
-            }
-            else if (value.StartsWith("/", StringComparison.Ordinal))
-            {
-                normalized = $"https://artworks.thetvdb.com{value}";
             }
             else
             {
