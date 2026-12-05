@@ -21,6 +21,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static Dictionary<long, AnimeMapping> _mappingsByMal = new();
         private static Dictionary<long, AnimeMapping> _mappingsByKitsu = new();
         private static Dictionary<long, AnimeMapping> _mappingsByTmdb = new();
+        private static Dictionary<long, AnimeMapping[]> _seriesRowsByTvdb = new();
         private static DateTime _lastUpdated = DateTime.MinValue;
         private static DateTimeOffset _lastFailure = DateTimeOffset.MinValue;
         private static readonly SemaphoreSlim LoadLock = new(1, 1);
@@ -130,8 +131,15 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     .ToDictionary(g => g.Key, g => SelectPreferredMapping(g.Select(x => x.Mapping)))
                     ?? new Dictionary<long, AnimeMapping>();
 
+                // Every row of a TVDB series, for placing its seasons (GetSeasonMapping).
+                var seriesRowsByTvdb = mappings
+                    .Where(x => x.TvdbId.HasValue)
+                    .GroupBy(x => x.TvdbId!.Value)
+                    .ToDictionary(g => g.Key, g => g.ToArray());
+
                 await BackfillFromOfflineDatabaseAsync(mappingsByAniList);
 
+                _seriesRowsByTvdb = seriesRowsByTvdb;
                 _mappingsByTvdb = mappingsByTvdb;
                 _mappingsByImdb = mappingsByImdb;
                 _mappingsByAniList = mappingsByAniList;
@@ -183,6 +191,16 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     if (mapping.themoviedb_id.HasValue)
                     {
                         mapping.themoviedb_id = mapping.themoviedb_id.Value.Clone();
+                    }
+
+                    if (mapping.season.HasValue)
+                    {
+                        mapping.season = mapping.season.Value.Clone();
+                    }
+
+                    if (mapping.episode_offset.HasValue)
+                    {
+                        mapping.episode_offset = mapping.episode_offset.Value.Clone();
                     }
 
                     mappings.Add(mapping);
@@ -295,6 +313,45 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         public AnimeMapping? GetMappingByTmdbId(long tmdbId)
         {
             return _mappingsByTmdb.TryGetValue(tmdbId, out var mapping) ? mapping : null;
+        }
+
+        /// <summary>
+        /// The entry Fribb places at the start of a TVDB season of a series, or null when Fribb does not place one there or
+        /// the series' rows do not include its AniList id.
+        /// </summary>
+        public AnimeMapping? GetSeasonMapping(long tvdbSeriesId, int seasonNumber, long seriesAniListId)
+        {
+            return _seriesRowsByTvdb.TryGetValue(tvdbSeriesId, out var rows)
+                ? SelectSeasonMapping(rows, seasonNumber, seriesAniListId)
+                : null;
+        }
+
+        /// <summary>
+        /// Pure: among the rows of one TVDB series, the entry that starts season <paramref name="seasonNumber"/>. When
+        /// AniList splits a TVDB season into several entries (Mushoku Tensei II and its Part 2), the one with the smallest
+        /// episode offset owns the season, as with the anime-lists API. The rows must include
+        /// <paramref name="seriesAniListId"/>: a series identified by an AniList id (a .plexmatch hint) that Fribb files
+        /// under another TVDB series is not placed from that series' layout. Season 0 holds unrelated specials and is never
+        /// placed here.
+        /// </summary>
+        public static AnimeMapping? SelectSeasonMapping(IEnumerable<AnimeMapping> seriesRows, int seasonNumber, long seriesAniListId)
+        {
+            if (seasonNumber < 1 || seriesAniListId <= 0)
+            {
+                return null;
+            }
+
+            var rows = seriesRows as IReadOnlyCollection<AnimeMapping> ?? seriesRows.ToArray();
+            if (!rows.Any(m => m.anilist_id == seriesAniListId))
+            {
+                return null;
+            }
+
+            return rows
+                .Where(m => m.anilist_id.HasValue && m.TvdbSeason == seasonNumber)
+                .OrderBy(m => m.TvdbEpisodeOffset)
+                .ThenBy(m => m.anilist_id)
+                .FirstOrDefault();
         }
 
         private AnimeMapping SelectPreferredMapping(IEnumerable<AnimeMapping> group)
@@ -435,5 +492,36 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // Change this to numeric type too!
         [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
         public long? livechart_id { get; set; }
+
+        // Where the entry sits in the TVDB/TMDb layout of its series: {"tvdb": 2, "tmdb": 2}. Kept as raw JSON so an
+        // unexpected shape only loses the season placement, not the whole row.
+        [JsonPropertyName("season")]
+        public JsonElement? season { get; set; }
+
+        [JsonPropertyName("episode_offset")]
+        public JsonElement? episode_offset { get; set; }
+
+        /// <summary>The TVDB season number this entry belongs to, when Fribb gives one.</summary>
+        [JsonIgnore]
+        public int? TvdbSeason => ReadTvdbNumber(season);
+
+        /// <summary>The TVDB episode the entry starts after, within its season (0 when it starts the season).</summary>
+        [JsonIgnore]
+        public int TvdbEpisodeOffset => ReadTvdbNumber(episode_offset) ?? 0;
+
+        private static int? ReadTvdbNumber(JsonElement? element)
+        {
+            if (element is not { ValueKind: JsonValueKind.Object } value || !value.TryGetProperty("tvdb", out var tvdb))
+            {
+                return null;
+            }
+
+            return tvdb.ValueKind switch
+            {
+                JsonValueKind.Number when tvdb.TryGetInt32(out var number) => number,
+                JsonValueKind.String when int.TryParse(tvdb.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) => parsed,
+                _ => null
+            };
+        }
     }
 }

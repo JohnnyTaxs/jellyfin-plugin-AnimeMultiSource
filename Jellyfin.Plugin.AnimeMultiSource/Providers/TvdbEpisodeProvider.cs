@@ -39,7 +39,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // The anime APIs get their own client: ApiService adds its own User-Agent header to the one it is given.
             var animeHttpClient = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate });
             var apiService = new ApiService(animeHttpClient, logger);
-            _seasonEntryResolver = new SeasonEntryResolver(new AnimeListsApiClient(animeHttpClient, logger), apiService);
+            _seasonEntryResolver = new SeasonEntryResolver(new AnimeListsApiClient(animeHttpClient, logger), apiService, new AnimeListMapper(animeHttpClient, logger));
             _entryDetails = new EntryDetailsLoader(apiService, logger);
         }
 
@@ -165,13 +165,18 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 }
 
                 var config = Plugin.GetConfigurationSafe(_logger);
+                // Only the series' TVDB id places the season in Fribb's mapping (an episode's own Tvdb id is the episode's).
+                long? tvdbSeriesId = TryGetValueIgnoreCase(info.SeriesProviderIds, MetadataProvider.Tvdb.ToString(), out var rawTvdb)
+                    && long.TryParse(rawTvdb, out var tvdbId)
+                        ? tvdbId
+                        : null;
                 var entry = info.ParentIndexNumber is int season
-                    ? await _seasonEntryResolver.ResolveAsync(config.EffectiveAnimeListsApiUrl, seriesId, season, cancellationToken)
+                    ? await _seasonEntryResolver.ResolveAsync(config.EffectiveAnimeListsApiUrl, seriesId, tvdbSeriesId, season, cancellationToken)
                     : null;
 
                 // Specials (season 0) and seasons the API cannot place take the first season's entry: it has the Kitsu id
                 // that keeps the rating available while Jikan is down.
-                entry ??= await _seasonEntryResolver.ResolveAsync(config.EffectiveAnimeListsApiUrl, seriesId, 1, cancellationToken);
+                entry ??= await _seasonEntryResolver.ResolveAsync(config.EffectiveAnimeListsApiUrl, seriesId, tvdbSeriesId, 1, cancellationToken);
 
                 return await _entryDetails.GetParentalRatingAsync(entry?.AniListId ?? seriesId, entry?.MalId, entry?.KitsuId, cancellationToken);
             }
