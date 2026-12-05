@@ -223,7 +223,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             metadata.ParentalRating = ChooseParentalRating(primaryJikan?.Rating)
                 ?? await _apiService.GetKitsuParentalRatingAsync(match.KitsuId);
             metadata.Genres = _apiService.CombineGenres(primaryJikan, aniList, GetApprovedGenres(config));
-            metadata.Studios = _apiService.GetStudios(jikan);
+            metadata.Studios = _apiService.GetStudios(jikan, aniList);
 
             try
             {
@@ -833,8 +833,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var approvedGenres = GetApprovedGenres(config);
             metadata.Genres = _apiService.CombineGenres(primaryJikan, aniListData, approvedGenres);
 
-            // Studios from Jikan
-            metadata.Studios = _apiService.GetStudios(jikanData);
+            // Studios from Jikan, AniList's main studios when Jikan has none
+            metadata.Studios = _apiService.GetStudios(jikanData, aniListPrimary ?? aniListData);
 
             // Fetch People data asynchronously
             if (rootAniListId.HasValue || mapping.mal_id.HasValue)

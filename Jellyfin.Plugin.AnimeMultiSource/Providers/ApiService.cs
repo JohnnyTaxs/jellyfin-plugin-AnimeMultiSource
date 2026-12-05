@@ -279,6 +279,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                         endDate { year month day }
                         coverImage { extraLarge large }
                         bannerImage
+                        studios(isMain: true) { nodes { name } }
                     }
                 }";
 
@@ -357,6 +358,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                                 day
                             }
                             status
+                            studios(isMain: true) { nodes { name } }
                             relations {
                                 edges {
                                     relationType
@@ -1088,7 +1090,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return allGenres.Distinct().ToList();
         }
 
-        public List<string> GetStudios(JikanAnime? jikanData)
+        /// <summary>Jikan's studios; AniList's main studios only when Jikan gave none (it is often paused or unreachable).</summary>
+        public List<string> GetStudios(JikanAnime? jikanData, AniListMedia? aniListData = null)
         {
             var studios = new List<string>();
 
@@ -1097,7 +1100,18 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 studios.AddRange(jikanData.Studios.Select(s => s.Name).Where(name => !string.IsNullOrEmpty(name))!);
             }
 
-            return studios.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
+            studios = studios.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
+            if (studios.Count == 0 && aniListData?.Studios?.Nodes != null)
+            {
+                studios = aniListData.Studios.Nodes
+                    .Select(n => n?.Name?.Trim())
+                    .Where(name => !string.IsNullOrEmpty(name))
+                    .Select(name => name!)
+                    .Distinct()
+                    .ToList();
+            }
+
+            return studios;
         }
 
         public async Task<List<PersonInfo>> GetPeopleAsync(long anilistId, long malId, CancellationToken cancellationToken = default)
