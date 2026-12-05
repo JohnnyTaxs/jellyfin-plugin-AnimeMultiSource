@@ -132,6 +132,10 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
 - Do not fabricate episode titles; AnimeSchedule entries use `TBA`.
 - Keep upcoming refresh tolerant of schedule changes and cancellations.
 
+## Upstream and other forks
+
+- Upstream `webbster64/jellyfin-plugin-AnimeMultiSource` (remote `upstream`): `main` was still 1.1.0.5 on 2026-12-05, and the fixes on its `jellyfin-10.11` branch (Fribb TMDb movie arrays, Jikan "1 hr" runtimes, Jikan fail-fast, exclusions for virtual seasons) are all already here. Ideas from its open PRs are ported or declined: #21 (studios fallback, HTML stripping, atomic cache write) and #22 (AniList tags) went into 1.3.0.0, and #26 (movie ids, by tcz0g) was rewritten for movies only. #23 (its own log file), #24 (badge tag) and #25 (fill-missing task) were not taken. Other forks had nothing ahead of upstream except doogalbeez (the source of #21-#25) and tcz0g (`pr/tag-management`, not read). To look for news: `gh pr list -R webbster64/jellyfin-plugin-AnimeMultiSource --state all`, `git log HEAD..upstream/main`.
+
 ## Coding conventions
 
 - Match the existing style: four-space indentation, braces on new lines, nullable annotations, and the block-namespace style used throughout the project.
