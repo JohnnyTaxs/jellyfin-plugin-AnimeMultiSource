@@ -10,7 +10,9 @@ zip by hand; the workflow does it and keeps `manifest.json` in sync.
    - `Directory.Build.props`: `Version`, `AssemblyVersion`, and `FileVersion`
    - `build.yaml`: `version`
    - `Jellyfin.Plugin.AnimeMultiSource/plugin.json`: `version`
-3. Add a `## <version> - <date>` section to `CHANGELOG.md`.
+3. Add a `## <version> - <date>` section to `CHANGELOG.md`. It becomes the release notes and
+   the changelog Jellyfin's catalog shows for the version (`manifest.json` and `meta.json`);
+   `bash .github/scripts/changelog-section.sh <version>` prints what will be published.
 4. Build and smoke-test locally:
 
    ```bash
@@ -36,8 +38,8 @@ The **Release** workflow then:
 - verifies the tag matches all version fields and cross-checks GUID, target ABI, and framework;
 - builds, publishes, and validates the package;
 - creates the GitHub release and uploads `AnimeMultiSource_v<version>.zip`;
-- computes the MD5 checksum and prepends the release to `manifest.json` on `main`, keeping
-  older catalog entries;
+- computes the MD5 checksum and prepends the release to `manifest.json` on `main`, with the
+  version's `CHANGELOG.md` section as its `changelog`, keeping older catalog entries;
 - commits the manifest update back to `main`.
 
 ## After the workflow

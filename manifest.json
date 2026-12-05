@@ -10,7 +10,7 @@
     "versions": [
       {
         "version": "1.2.0.2",
-        "changelog": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/tag/v1.2.0.2",
+        "changelog": "- Without the anime-lists API, season AniList ids now come from Fribb's TVDB mapping (series TVDB id + TVDB season) before AniList's sequel chain, which looped on spin-offs (Slime, SAO, KONOSUBA…) and drifted by one where AniList splits a season into cours (Re:ZERO, Mushoku Tensei, Seven Deadly Sins…). A refresh with \"replace all metadata\" of the affected seasons rewrites their ids.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/download/v1.2.0.2/AnimeMultiSource_v1.2.0.2.zip",
         "checksum": "1EAA56F2F54287AA31CAEF3EBBBF7CBB",
@@ -18,7 +18,7 @@
       },
       {
         "version": "1.2.0.1",
-        "changelog": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/tag/v1.2.0.1",
+        "changelog": "- Movie artwork now goes through the image-host allowlist: AniList cover/banner and Fanart.tv movie URLs are filtered before they are returned, and AniList movie images download through the validating client.\n- The Kitsu parental-rating fallback and the per-episode rating lookup now honor cancellation, and a cancelled request no longer counts as a Kitsu failure.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/download/v1.2.0.1/AnimeMultiSource_v1.2.0.1.zip",
         "checksum": "9F54DC3B5B5AF17BFF629BA3C713795B",
@@ -26,7 +26,7 @@
       },
       {
         "version": "1.2.0.0",
-        "changelog": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/tag/v1.2.0.0",
+        "changelog": "- Merged upstream 1.1.0.5. Anime movies now have metadata from AniList/Jikan and images from Fanart.tv with the AniList cover/banner as fallback.\n- Identification without a `.plexmatch` through the opt-in anime-lists API, plus an Identify button on series and movie pages that accepts AniList, MAL, TVDB, or TMDB ids. Off by default; a `.plexmatch` and ids already on the item still win.\n- Series layout follows the API when enabled (Dragon Ball family, seasons split out of one long entry), and show/season/episode cards fill missing dates, runtime, original title, parental rating, genres, studios, people, and AniDB tags.\n- Parental rating now falls back from Jikan to Kitsu.\n- Settings survive catalog updates: the plugin reads and writes its own settings file, keeps a backup, and deletes stale version folders after startup.\n- Upstream fixes: cast saving no longer fails on `UNIQUE constraint failed: Peoples.Id`, the season provider no longer crashes for virtual seasons of unidentified series, AniDB's empty tag answers are re-asked after 6 hours, AniList 429s on movie lookups are retried, and series TVDB/IMDb ids fall back to the mapping.\n- Fork work kept: the TVDB → Jikan/MAL → Kitsu → TMDB episode-still chain with the standalone Jikan provider, TMDB v3 key or v4 Bearer token and `.plexmatch` `tmdbid`, AniList → Jikan/MAL → Kitsu Identify fallbacks without the API, 30-day bounded caches, per-record Fribb parsing with truncation guards, cancellation, image-host allowlisting, per-series AnimeSchedule gating, and release validation.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/download/v1.2.0.0/AnimeMultiSource_v1.2.0.0.zip",
         "checksum": "E7B1D27E458658607419AEB3532D5121",
@@ -34,7 +34,7 @@
       },
       {
         "version": "1.1.0.4",
-        "changelog": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/tag/v1.1.0.4",
+        "changelog": "- TMDB now accepts a v4 Read Access Token (starts with `eyJ`) and sends it as an `Authorization: Bearer` header; existing v3 API keys still use the query string.\n- AniList media/season/root caches are capped at 5,000 entries and people at 20,000, with the same caps applied when restoring the persistent cache; AniDB is capped at 5,000. The AniList cache lifetime is now 30 days, and the weekly tag-refresh task also trims the caches.\n- Fribb mappings are parsed record by record, so one malformed row no longer rejects the whole list. A download with fewer than 1,000 usable mappings, or less than half the previous count, is rejected so a truncated response cannot replace a good mapping set.\n- Cancellation now flows through AniDB and AniList requests (including rate-limit waits and response reads) from series/season metadata, artwork, and AnimeSchedule refreshes.\n- AnimeSchedule upcoming-episode refreshes are gated per series, so the post-refresh queue and the scheduled task cannot process the same series concurrently; the second run skips instead of duplicating virtual episodes.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/download/v1.1.0.4/AnimeMultiSource_v1.1.0.4.zip",
         "checksum": "7ED7594961494708E71D6944B20DE734",
@@ -42,7 +42,7 @@
       },
       {
         "version": "1.1.0.3",
-        "changelog": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/tag/v1.1.0.3",
+        "changelog": "- Fixed episode stills for seasons after the first: season-specific MAL/Kitsu IDs are resolved instead of the season 1 root ID, and TVDB episode-image failures now fall through to Jikan/MAL, Kitsu, and TMDB.\n- Manual Identify now works for series without a `.plexmatch`: selected AniList, MAL, Kitsu, or TMDB IDs resolve to the matching series and season metadata.\n- Explicit `anilistid`/`malid` hints in `.plexmatch` now override conflicting TVDB/IMDb/TMDB hints.\n- Specials no longer inherit one OVA's season IDs, name, or overview; season overview/image fallbacks are limited to the seasons they actually describe.\n- Configuration fixes: unsupported title data sources are removed, the default backdrop aspect ratio accepts exact 16:9 images, clearing the AniDB rate limit no longer fails the save, and Fanart key/language changes apply without a restart.\n- Exclusion handling now works for case-insensitive macOS paths and for virtual seasons matched by any provider ID.\n- External API hardening: bounded season walks and AniDB request serialization, TVDB continuation-host validation, image-host allowlists, Jikan 429 handling, retry-after clamping, and incomplete TVDB lists are no longer cached.\n- Provider ordering is explicit so anime providers run before Jellyfin's core providers; AnimeSchedule updates no longer block the refresh pipeline.\n- Release engineering: validates all version fields plus GUID/ABI/framework consistency, generates `meta.json`, uses CHANGELOG notes, rejects re-tagging an existing release, and validates the manifest before publishing it.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/download/v1.1.0.3/AnimeMultiSource_v1.1.0.3.zip",
         "checksum": "294CAEC47418A25666B6F7A4B839404B",
@@ -50,7 +50,7 @@
       },
       {
         "version": "1.1.0.2",
-        "changelog": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/tag/v1.1.0.2",
+        "changelog": "- Fixed remote-search artwork: the AniList covers in Jellyfin's Identify dialog could fail to load because the metadata providers threw `NotImplementedException` from `GetImageResponse`. They now proxy the image with a 30-second timeout.\n- Dispose HTTP responses and request content in the AniList, AniDB, and TVDB clients and in the Jikan episode lookup, avoiding socket/handle leaks during long scans and image refreshes.\n- Fribb TMDb mapping now falls through to the `movie` id when the `tv` array is present but empty.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/download/v1.1.0.2/AnimeMultiSource_v1.1.0.2.zip",
         "checksum": "1EABA717F8FFA12F3FE26BDD9169E502",
@@ -58,7 +58,7 @@
       },
       {
         "version": "1.1.0.1",
-        "changelog": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/tag/v1.1.0.1",
+        "changelog": "- Merged upstream v1.1.0.0 (webbster64): Jikan outage handling, Fribb TMDb movie-id parsing, runtime parsing, folder exclusions, and the English original-title option. Thanks to @doogalbeez, @Soitora, and @CommanderBubble for the upstream work.\n- Jikan requests now time out after 15 seconds; after 3 failures in a row Jikan is skipped for 10 minutes and AniList data is used instead. Manual search and episode-still lookups share the same timeout, rate limit, and pause state.\n- Fribb mappings that store TMDb movie ids as arrays (for example `{\"movie\": [372058]}`) no longer crash metadata lookup.\n- Jikan runtimes such as `1 hr 46 min` are read as 106 minutes instead of 46.\n- New **Excluded folders** setting: skips metadata, artwork, upcoming episodes, and automatic tag refreshes for the listed folders, including virtual seasons.\n- New **English** option for the Original Title field.\n- Kept the standalone Jikan episode-image provider and brought it under the same Jikan timeout, rate limit, pause state, and folder exclusions as the TVDB fallback chain.\n- Fixed swapped labels in the Title Field dropdown.\n- Kept the fork's multi-provider episode stills (`TVDB -> Jikan/MAL -> Kitsu -> TMDB`), manual search fallbacks, TMDB API key, and `.plexmatch` `tmdbid` support.\n- Release engineering: version is defined once, packages are validated to exclude Jellyfin server assemblies, and the catalog manifest now keeps older versions instead of replacing them.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/download/v1.1.0.1/AnimeMultiSource_v1.1.0.1.zip",
         "checksum": "9A339BCBF99AA2B517245A5CC6F16557",
@@ -66,7 +66,7 @@
       },
       {
         "version": "1.0.7.6",
-        "changelog": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/tag/v1.0.7.6",
+        "changelog": "- Resolve episode IDs and season/episode numbers from the episode path and series `.plexmatch` when Jellyfin does not attach provider IDs during image refresh.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/JohnnyTaxs/jellyfin-plugin-AnimeMultiSource/releases/download/v1.0.7.6/AnimeMultiSource_v1.0.7.6.zip",
         "checksum": "42998B7A2C1DD6EA54841BD82975859C",

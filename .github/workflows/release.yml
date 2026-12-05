@@ -17,17 +17,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out tagged source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up .NET 10
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
       - name: Cache NuGet packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
@@ -97,7 +97,7 @@ jobs:
           version="${{ steps.package.outputs.version }}"
           checksum="${{ steps.package.outputs.checksum }}"
           source_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/AnimeMultiSource_v${version}.zip"
-          changelog_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+          changelog=$(bash .github/scripts/changelog-section.sh "$version")
           timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           target_abi=$(sed -n 's/^targetAbi: "\(.*\)"/\1/p' build.yaml | head -1)
 
@@ -108,7 +108,7 @@ jobs:
 
           jq -n \
             --arg version "$version" \
-            --arg changelog "$changelog_url" \
+            --arg changelog "$changelog" \
             --arg targetAbi "$target_abi" \
             --arg sourceUrl "$source_url" \
             --arg checksum "$checksum" \
@@ -120,7 +120,7 @@ jobs:
             (.version | type == "string" and length > 0)
             and (.targetAbi | type == "string" and length > 0)
             and (.sourceUrl | type == "string" and startswith("https://"))
-            and (.changelog | type == "string" and startswith("https://"))
+            and (.changelog | type == "string" and length > 0 and (startswith("https://") | not))
             and (.checksum | type == "string" and test("^[0-9A-F]{32}$"))
             and (.timestamp | type == "string" and length > 0)
           ' manifest-entry.json >/dev/null
@@ -141,17 +141,7 @@ jobs:
           fi
 
           notes_file="$RUNNER_TEMP/release-notes.md"
-          awk -v version="$version" '
-            BEGIN { target = "## " version }
-            index($0, target) == 1 { capture = 1; next }
-            capture && /^## / { exit }
-            capture { print }
-          ' CHANGELOG.md > "$notes_file"
-
-          if [[ ! -s "$notes_file" ]]; then
-            echo "::error::CHANGELOG.md has no section for $version"
-            exit 1
-          fi
+          bash .github/scripts/changelog-section.sh "$version" > "$notes_file"
 
           gh release create "$GITHUB_REF_NAME" "$asset" \
             --title "Anime Multi Source ${version}" \

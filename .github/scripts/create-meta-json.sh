@@ -13,8 +13,12 @@ target_abi="$(jq -r .targetAbi Jellyfin.Plugin.AnimeMultiSource/plugin.json)"
 overview="$(sed -n 's/^overview: "\(.*\)"/\1/p' build.yaml | head -1)"
 category="$(sed -n 's/^category: "\(.*\)"/\1/p' build.yaml | head -1)"
 timestamp="${META_TIMESTAMP:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-repository="${GITHUB_REPOSITORY:-JohnnyTaxs/jellyfin-plugin-AnimeMultiSource}"
-changelog="${META_CHANGELOG:-https://github.com/${repository}/releases/tag/v${version}}"
+# The catalog shows this text on the plugin's page: the version's CHANGELOG.md section.
+if [[ -n "${META_CHANGELOG:-}" ]]; then
+  changelog="$META_CHANGELOG"
+else
+  changelog="$(bash .github/scripts/changelog-section.sh "$version")"
+fi
 
 mkdir -p publish
 jq -n \
