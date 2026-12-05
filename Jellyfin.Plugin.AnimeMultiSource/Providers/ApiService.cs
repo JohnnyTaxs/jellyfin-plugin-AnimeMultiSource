@@ -1871,7 +1871,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private const int JikanFailuresBeforePause = 3;
         private static readonly TimeSpan JikanPauseDuration = TimeSpan.FromMinutes(10);
         private static readonly object JikanHealthLock = new();
+        private const int JikanMaxPauseMinutes = 120;
         private static int _jikanConsecutiveFailures;
+        private static int _jikanPauseMinutes;
+        private static bool _jikanRecovering;
         private static DateTimeOffset _jikanPausedUntil = DateTimeOffset.MinValue;
 
         public static bool IsJikanPaused
@@ -1891,19 +1894,34 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 if (success)
                 {
                     _jikanConsecutiveFailures = 0;
+                    _jikanPauseMinutes = 0;
+                    _jikanRecovering = false;
+                    return;
+                }
+
+                // A request that started before the pause and fails during it adds no information.
+                if (DateTimeOffset.UtcNow < _jikanPausedUntil)
+                {
                     return;
                 }
 
                 _jikanConsecutiveFailures++;
-                if (_jikanConsecutiveFailures < JikanFailuresBeforePause)
+                // First request(s) after a pause ended: Jikan was known to be down, so one failure
+                // is enough to pause again, for twice as long (10, 20, 40, 80, then 120 minutes).
+                if (!_jikanRecovering && _jikanConsecutiveFailures < JikanFailuresBeforePause)
                 {
                     logger.LogWarning("Jikan (MAL) request for {Context} failed ({Reason}); {Count}/{Max} before pausing Jikan",                        context, reason, _jikanConsecutiveFailures, JikanFailuresBeforePause);
                     return;
                 }
 
-                _jikanPausedUntil = DateTimeOffset.UtcNow + JikanPauseDuration;
+                var failures = _jikanConsecutiveFailures;
+                _jikanPauseMinutes = _jikanPauseMinutes <= 0
+                    ? (int)JikanPauseDuration.TotalMinutes
+                    : Math.Min(_jikanPauseMinutes * 2, JikanMaxPauseMinutes);
+                _jikanPausedUntil = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(_jikanPauseMinutes);
                 _jikanConsecutiveFailures = 0;
-                logger.LogWarning("Jikan (MAL) failed {Max} times in a row (last: {Reason}); skipping Jikan until {Until:HH:mm} and using AniList data only",                    JikanFailuresBeforePause, reason, _jikanPausedUntil.ToLocalTime());
+                _jikanRecovering = true;
+                logger.LogWarning("Jikan (MAL) failed {Max} times in a row (last: {Reason}); skipping Jikan for {Minutes} min, until {Until:HH:mm}, and using AniList data only",                    failures, reason, _jikanPauseMinutes, _jikanPausedUntil.ToLocalTime());
             }
         }
 
