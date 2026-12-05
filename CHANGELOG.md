@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0.0 - 2026-12-05
+- AniDB bans are waited out: a "banned" answer pauses AniDB for 24 hours (doubling up to 72 hours on a repeat ban) instead of 15 minutes, because asking again during a ban extends it. The pause survives a Jellyfin restart, logs one warning instead of one per item, and the last cached tags are used meanwhile. The same anime is never asked twice in a day, and the series and season providers no longer fetch it at the same time.
+- Tags fall back to AniList (rank 60 or higher, no spoilers, same filter) when AniDB has none, and studios fall back to AniList's main studios when Jikan has none.
+- Movies without a `.plexmatch` are identified from the Kitsu, AniDB, TMDb movie or IMDb id Jellyfin stored on them, through the Fribb mapping, with the anime-lists API off too; the movie Identify dialog accepts an AniDB id.
+- Jikan pauses grow (10, 20, 40, 80, up to 120 minutes) while Jikan stays down, and an episode-image timeout is logged once, without a stack trace.
+- Season overviews from AniList no longer show raw HTML.
+- TVDB images given as a root-relative path (`/banners/...`) are no longer dropped on Linux.
+- The plugin catalog now shows each version's changes instead of a link.
+
 ## 1.2.0.2 - 2026-12-05
 - Without the anime-lists API, season AniList ids now come from Fribb's TVDB mapping (series TVDB id + TVDB season) before AniList's sequel chain, which looped on spin-offs (Slime, SAO, KONOSUBA…) and drifted by one where AniList splits a season into cours (Re:ZERO, Mushoku Tensei, Seven Deadly Sins…). A refresh with "replace all metadata" of the affected seasons rewrites their ids.
 
