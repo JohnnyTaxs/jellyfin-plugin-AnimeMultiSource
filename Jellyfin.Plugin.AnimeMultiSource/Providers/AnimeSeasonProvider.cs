@@ -398,11 +398,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         private async Task<int?> ResolveRootAniListIdAsync(SeasonInfo info, CancellationToken cancellationToken = default)
         {
-            // 1) Try provider IDs from series or season
+            // 1) The series' AniList id. Never the season's own: it may be a wrong one from an earlier refresh.
             var idFromInfo = GetAniListIdFromInfo(info);
             if (idFromInfo.HasValue)
             {
-                return await GetFirstSeasonAniListIdAsync(idFromInfo.Value, cancellationToken);
+                return await GetFirstSeasonAniListIdAsync(idFromInfo.Value, cancellationToken, GetSeriesTvdbId(info));
             }
 
             // 1b) A manual Identify can leave only a MAL/Kitsu/TVDB/IMDb id on the series.
@@ -485,7 +485,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         // The first season of the series' TVDB/TMDb series according to the anime-lists API; AniList's PREQUEL walk only when
         // the API is not configured or has no answer (that walk turns Dragon Ball Super into Dragon Ball Kai).
-        private async Task<int?> GetFirstSeasonAniListIdAsync(long aniListId, CancellationToken cancellationToken)
+        private async Task<int?> GetFirstSeasonAniListIdAsync(long aniListId, CancellationToken cancellationToken, long? seriesTvdbId = null)
         {
             if (!string.IsNullOrWhiteSpace(_config.EffectiveAnimeListsApiUrl))
             {
@@ -513,7 +513,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 // The mapper logs the failure; an earlier set (if any) is still used.
             }
 
-            if (_animeListMapper.AreInDifferentSeries(aniListId, root))
+            if (_animeListMapper.AreInDifferentSeries(aniListId, root, seriesTvdbId))
             {
                 _logger.LogInformation("AniList {AniListId} belongs to another TVDB series than its first prequel {RootId}; its seasons start from itself", aniListId, root);
                 return (int)aniListId;
@@ -558,14 +558,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return seriesId;
             }
 
-            if (info.ProviderIds != null &&
-                TryGetValueIgnoreCase(info.ProviderIds, Constants.AniListProviderId, out var seasonAniList) &&
-                int.TryParse(seasonAniList, out var seasonId))
-            {
-                return seasonId;
-            }
-
             return null;
+        }
+
+        private long? GetSeriesTvdbId(SeasonInfo info)
+        {
+            return info.SeriesProviderIds != null
+                && TryGetValueIgnoreCase(info.SeriesProviderIds, MetadataProvider.Tvdb.ToString(), out var value)
+                && long.TryParse(value, out var id) ? id : null;
         }
 
         private bool TryGetValueIgnoreCase(IDictionary<string, string> dict, string key, out string value)

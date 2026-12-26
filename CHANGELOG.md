@@ -5,7 +5,7 @@
 - Spin-offs that have their own TVDB series (Boruto, Naruto Shippuden) keep their own seasons and ids instead of taking the parent show's, also with a `.plexmatch` that only has an `anilistid`.
 - Slow or failing sources: an AniList timeout no longer aborts the refresh of a season or episode, a failed AniList answer is no longer remembered as the show's first season, seasons are left alone while the Fribb list was never loaded, and TVDB or Fanart.tv being down no longer costs the other pictures.
 - AniDB is not asked again for a day about an anime it gave no usable answer for.
-- Jikan episode stills use the endpoint that has them, with one request per anime instead of one per episode.
+- Jikan episode stills use the endpoint that has them, and one answer serves many episodes instead of one request each.
 - "Refresh Recently-Aired Anime Tags" runs again for later seasons and reads fresh AniList data; its description now says that genres and status already set are kept.
 - Episodes of a series without a TVDB id no longer look up an unrelated series.
 - AnimeSchedule requests no longer grow with every refreshed series.

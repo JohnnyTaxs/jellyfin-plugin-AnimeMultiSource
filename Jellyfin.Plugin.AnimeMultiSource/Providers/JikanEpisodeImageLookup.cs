@@ -13,49 +13,53 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 {
     /// <summary>
     /// Episode stills from Jikan's <c>/anime/{id}/videos/episodes</c>, the only Jikan endpoint that carries them (a single
-    /// episode's endpoint has no images). It lists a whole anime, so one answer is cached and serves every episode, and both
-    /// image providers share it.
+    /// episode's endpoint has no images). It lists a whole anime in pages, so what was read is cached and serves
+    /// every episode, and both image providers share it.
     /// </summary>
     internal static class JikanEpisodeImageLookup
     {
-        private const int MaxPages = 5;
+        // Only a guard against a list that never ends; pages are read on demand.
+        private const int MaxPages = 200;
+        private const int MaxAttempts = 3;
         private const int MaxCacheEntries = 1000;
         private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(24);
         private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(30);
         private static readonly Regex EpisodeText = new(@"^\s*Episode\s+(\d+)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        private static readonly ConcurrentDictionary<long, (DateTimeOffset At, IReadOnlyDictionary<int, string> Images)> Cache = new();
+        private static readonly ConcurrentDictionary<long, StillList> Cache = new();
         private static readonly SemaphoreSlim Gate = new(1, 1);
 
         /// <summary>The still of one episode, or null when Jikan has none, is paused or fails.</summary>
         public static async Task<string?> GetImageUrlAsync(HttpClient httpClient, ILogger logger, long malId, int episodeNumber, CancellationToken cancellationToken)
         {
-            if (TryGetCached(malId, out var images))
+            if (TryGetCached(malId, episodeNumber, out var url))
             {
-                return images.GetValueOrDefault(episodeNumber);
+                return url;
             }
 
             await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                // Another episode of the same anime may have fetched the list while this one waited.
-                if (!TryGetCached(malId, out images))
+                // Pages are read until the episode turns up, and kept: the next episode starts from there, also after a failure.
+                while (!TryGetCached(malId, episodeNumber, out url))
                 {
-                    var fetched = await FetchAsync(httpClient, logger, malId, cancellationToken).ConfigureAwait(false);
-                    if (fetched == null)
+                    if (!Cache.TryGetValue(malId, out var list) || list.IsExpired)
+                    {
+                        if (Cache.Count >= MaxCacheEntries)
+                        {
+                            Cache.Clear();
+                        }
+
+                        Cache[malId] = list = new StillList();
+                    }
+
+                    if (!await FetchNextPageAsync(httpClient, logger, malId, list, cancellationToken).ConfigureAwait(false))
                     {
                         return null;
                     }
-
-                    if (Cache.Count >= MaxCacheEntries)
-                    {
-                        Cache.Clear();
-                    }
-
-                    Cache[malId] = (DateTimeOffset.UtcNow, fetched);
-                    images = fetched;
                 }
 
-                return images.GetValueOrDefault(episodeNumber);
+                return url;
             }
             finally
             {
@@ -88,57 +92,60 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return page?.Pagination?.HasNextPage == true;
         }
 
-        private static bool TryGetCached(long malId, out IReadOnlyDictionary<int, string> images)
+        // True when the answer is known: the still, or null because the whole list was read and has none.
+        private static bool TryGetCached(long malId, int episodeNumber, out string? url)
         {
-            if (Cache.TryGetValue(malId, out var cached) && DateTimeOffset.UtcNow - cached.At < CacheDuration)
-            {
-                images = cached.Images;
-                return true;
-            }
-
-            images = new Dictionary<int, string>();
-            return false;
+            url = null;
+            return Cache.TryGetValue(malId, out var list)
+                && !list.IsExpired
+                && (list.Images.TryGetValue(episodeNumber, out url) || list.NextPage == null);
         }
 
-        // Null when the list could not be read completely: nothing is cached then.
-        private static async Task<IReadOnlyDictionary<int, string>?> FetchAsync(HttpClient httpClient, ILogger logger, long malId, CancellationToken cancellationToken)
+        // False when the page could not be read. The caller holds the gate.
+        private static async Task<bool> FetchNextPageAsync(HttpClient httpClient, ILogger logger, long malId, StillList list, CancellationToken cancellationToken)
         {
-            var images = new Dictionary<int, string>();
-            var context = $"episode images of MAL {malId}";
+            var page = list.NextPage ?? 1;
+            var context = $"episode images of MAL {malId}, page {page}";
 
-            for (var page = 1; page <= MaxPages; page++)
+            for (var attempt = 1; attempt <= MaxAttempts; attempt++)
             {
                 if (ApiService.IsJikanPaused)
                 {
                     logger.LogDebug("Skipping Jikan {Context}: Jikan is paused after repeated failures", context);
-                    return null;
+                    return false;
                 }
 
                 await ApiService.EnforceJikanRateLimitAsync(cancellationToken).ConfigureAwait(false);
+                TimeSpan wait;
                 try
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     timeout.CancelAfter(RequestTimeout);
                     using var response = await httpClient.GetAsync($"https://api.jikan.moe/v4/anime/{malId}/videos/episodes?page={page}", timeout.Token).ConfigureAwait(false);
                     var status = (int)response.StatusCode;
-                    if (status >= 500 || status == 429)
+                    if (status != 429)
                     {
-                        ApiService.RecordJikanResult(false, context, $"HTTP {status}", logger);
-                        return null;
+                        if (status >= 500)
+                        {
+                            ApiService.RecordJikanResult(false, context, $"HTTP {status}", logger);
+                            return false;
+                        }
+
+                        if (status != 404 && !response.IsSuccessStatusCode)
+                        {
+                            logger.LogDebug("Jikan returned {StatusCode} for {Context}", status, context);
+                            return false;
+                        }
+
+                        var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+                        ApiService.RecordJikanResult(true, context, string.Empty, logger);
+                        var more = status != 404 && ReadPage(json, list.Images);
+                        list.NextPage = more && page < MaxPages ? page + 1 : null;
+                        logger.LogDebug("Read Jikan {Context}: {Count} stills so far", context, list.Images.Count);
+                        return true;
                     }
 
-                    if (status != 404 && !response.IsSuccessStatusCode)
-                    {
-                        logger.LogDebug("Jikan returned {StatusCode} for {Context}", status, context);
-                        return null;
-                    }
-
-                    var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-                    ApiService.RecordJikanResult(true, context, string.Empty, logger);
-                    if (status == 404 || !ReadPage(json, images))
-                    {
-                        break;
-                    }
+                    wait = ApiService.GetRetryAfterDelay(response, TimeSpan.FromSeconds(5 * attempt));
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -147,22 +154,39 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 catch (OperationCanceledException)
                 {
                     ApiService.RecordJikanResult(false, context, $"no response within {RequestTimeout.TotalSeconds:F0} s", logger);
-                    return null;
+                    return false;
                 }
                 catch (HttpRequestException ex)
                 {
                     ApiService.RecordJikanResult(false, context, ex.Message, logger);
-                    return null;
+                    return false;
                 }
                 catch (JsonException ex)
                 {
                     logger.LogWarning(ex, "Jikan's answer for {Context} could not be read", context);
-                    return null;
+                    return false;
+                }
+
+                if (attempt < MaxAttempts)
+                {
+                    await Task.Delay(wait > MaxRetryWait ? MaxRetryWait : wait, cancellationToken).ConfigureAwait(false);
                 }
             }
 
-            logger.LogDebug("Jikan has {Count} stills for MAL {MalId}", images.Count, malId);
-            return images;
+            ApiService.RecordJikanResult(false, context, "still rate limited after retries", logger);
+            return false;
+        }
+
+        private sealed class StillList
+        {
+            private readonly DateTimeOffset _createdAt = DateTimeOffset.UtcNow;
+
+            public ConcurrentDictionary<int, string> Images { get; } = new();
+
+            /// <summary>The first page not read yet; null once the list is complete.</summary>
+            public int? NextPage { get; set; } = 1;
+
+            public bool IsExpired => DateTimeOffset.UtcNow - _createdAt >= CacheDuration;
         }
     }
 }

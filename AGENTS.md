@@ -97,9 +97,9 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
 - Season metadata must use the selected season's own IDs, not blindly reuse the season-1 root.
 - `SeasonEntryResolver` places a season (1+) in this order: the anime-lists API when enabled; then Fribb's mapping (rows with the series' TVDB id and `season.tvdb` = the season, smallest `episode_offset` first, only when those rows include the series' AniList id); AniList's sequel chain last. The chain loops on spin-offs (Tensura Nikki) and drifts by one where AniList splits a TVDB season into cours, so it must stay the last resort. Use the series' TVDB id only (`SeriesProviderIds`), never a season's or episode's own `Tvdb` id.
 - Specials/Season 0 must not inherit one OVA's title, overview, or IDs for the whole season.
-- A series' seasons start from AniList's first prequel only when Fribb files both under the same TVDB series (`AreInDifferentSeries`); otherwise from the series' own entry. Identify a series only by the series' ids (`FindByProviderIds`), never by a season's or episode's.
+- A series' seasons start from AniList's first prequel only when Fribb files both under the same TVDB series (`AreInDifferentSeries`); otherwise from the series' own entry. A year that is not written in `.plexmatch` (Jellyfin's may be a leftover) never moves a series to an entry of another TVDB series either. Identify a series only by the series' ids (`FindByProviderIds`), never by a season's or episode's.
 - While Fribb's list was never loaded (`HasMappings` false) a season with a TVDB id is not placed: AniList's chain would write guessed ids.
-- Jikan stills come from `/anime/{id}/videos/episodes` (`JikanEpisodeImageLookup`); a single episode's endpoint has no images.
+- Jikan stills come from `/anime/{id}/videos/episodes` (`JikanEpisodeImageLookup`); a single episode's endpoint has no images. Pages are read only until the episode is found.
 - Do not break localized season-folder parsing or exclusion handling for virtual seasons.
 
 ### Networking and caches
@@ -120,7 +120,7 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
   - AniDB: 5,000.
 - Persistent cache is `provider-cache.json`; restore and store paths must enforce the same TTL and caps.
 - Keep `ApiService.TrimCaches()` working from the scheduled tag-refresh task.
-- AniDB bans: a `banned` answer pauses AniDB for 24 h (doubling up to 72 h on a repeat), because the ban decays only about a day after the last access and every access extends it; asking for the same anime twice in a day can itself ban. 429/503-style limits keep the short Retry-After/15-minute pause. The pause is stored in `provider-cache.json` (written atomically) so a restart does not forget it. Never fetch the same aid twice a day, a failed answer included (`_aniDbRetryAfter`, stored on disk), and re-check the cache after the AniDB gate.
+- AniDB bans: a `banned` answer pauses AniDB for 24 h (doubling up to 72 h on a repeat), because the ban decays only about a day after the last access and every access extends it; asking for the same anime twice in a day can itself ban. 429/503-style limits keep the short Retry-After/15-minute pause. The pause is stored in `provider-cache.json` (written atomically) so a restart does not forget it. Never fetch the same aid twice a day, a failed answer included (`_aniDbRetryAfter`, set before the request and removed only by a usable answer, stored on disk), and re-check the cache after the AniDB gate.
 
 ### Fribb mappings
 

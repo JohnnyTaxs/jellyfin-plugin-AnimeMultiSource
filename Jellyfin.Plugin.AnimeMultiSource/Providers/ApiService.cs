@@ -1531,6 +1531,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var tags = new List<string>();
             string? mainTitle = null;
             var fetched = false;
+            var sent = false;
 
             await AniDbRequestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
@@ -1562,6 +1563,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(AniDbRequestTimeout);
+
+                // Set before asking, so that a rate limit, a ban or a cancelled request counts as an access of this id too.
+                // Only a usable answer removes it.
+                _aniDbRetryAfter[anidbId] = DateTimeOffset.UtcNow + AniDbFailedLookupPause;
+                sent = true;
                 using var response = await _httpClient.GetAsync(url, timeout.Token);
                 _lastAniDbRequest = DateTime.UtcNow;
 
@@ -1658,6 +1664,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                if (sent)
+                {
+                    _lastAniDbRequest = DateTime.UtcNow;
+                    PersistCachesToDiskSafe();
+                }
+
                 throw;
             }
             catch (Exception ex)
@@ -2169,7 +2181,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // plugin for an unbounded time.
         private static readonly TimeSpan MaxRetryAfterDelay = TimeSpan.FromHours(1);
 
-        private TimeSpan GetRetryAfterDelay(HttpResponseMessage response, TimeSpan fallback)
+        internal static TimeSpan GetRetryAfterDelay(HttpResponseMessage response, TimeSpan fallback)
         {
             var retryAfter = response.Headers.RetryAfter;
             if (retryAfter != null)
@@ -2650,33 +2662,35 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private void PersistCachesToDisk()
         {
             var path = GetPersistentCachePath();
-            var now = DateTimeOffset.UtcNow;
 
-            var snapshot = new PersistentCacheSnapshot
-            {
-                AniDb = _aniDbCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniListMedia = _aniListMediaCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniListSeason = _aniListSeasonCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniListRoot = _aniListRootCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniListPeople = _aniListPeopleCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniDbPause = CaptureAniDbPauseState(),
-                AniDbRetryAfter = _aniDbRetryAfter
-                    .Where(kvp => kvp.Value > now)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value)
-            };
-
+            // The snapshot is taken under the lock too: an older one must never overwrite a newer AniDB pause.
             lock (PersistentCacheLock)
             {
+                var now = DateTimeOffset.UtcNow;
+
+                var snapshot = new PersistentCacheSnapshot
+                {
+                    AniDb = _aniDbCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniListMedia = _aniListMediaCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniListSeason = _aniListSeasonCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniListRoot = _aniListRootCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniListPeople = _aniListPeopleCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniDbPause = CaptureAniDbPauseState(),
+                    AniDbRetryAfter = _aniDbRetryAfter
+                        .Where(kvp => kvp.Value > now)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value)
+                };
+
                 var directory = Path.GetDirectoryName(path);
                 if (!string.IsNullOrWhiteSpace(directory))
                 {

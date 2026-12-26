@@ -341,6 +341,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // .plexmatch that only carries an anilistid/malid.
             var plexMatchPath = Path.Combine(seriesPath, Constants.PlexMatchFileName);
             PlexMatchData plexMatchData;
+            // Only a year written in .plexmatch may choose an entry of another TVDB series; Jellyfin's can be a leftover.
+            var yearIsExplicit = false;
             if (File.Exists(plexMatchPath))
             {
                 _logger.LogInformation("Found .plexmatch file at {PlexMatchPath}", plexMatchPath);
@@ -350,6 +352,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 plexMatchData = _plexMatchParser.ParsePlexMatch(plexMatchContent);
 
                 // A file with only an id leaves the name and year to Jellyfin; the year decides between a sequel and its root.
+                yearIsExplicit = plexMatchData.Year.HasValue;
                 plexMatchData.Year ??= info.Year;
                 if (string.IsNullOrWhiteSpace(plexMatchData.Title))
                 {
@@ -538,7 +541,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 // try walking PREQUEL links to find the closest year match for the plexmatch year.
                 if (!keepMapping && plexMatchData.Year.HasValue && aniListData?.Relations?.Edges != null)
                 {
-                    var prequelRoot = await FindBestPrequelRootAsync(mappedAniListIdValue, plexMatchData.Year!.Value, cancellationToken);
+                    var prequelRoot = await FindBestPrequelRootAsync(mappedAniListIdValue, plexMatchData.Year!.Value, yearIsExplicit, cancellationToken);
                     if (prequelRoot.HasValue && prequelRoot.Value != mappedAniListIdValue)
                     {
                         _logger.LogInformation("Switching to AniList prequel {PrequelId} for '{Title}' based on year match to {Year}",
@@ -558,6 +561,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 var proposedRoot = keepMapping
                     ? (rootAniListId ?? mapping.anilist_id)
                     : await _apiService.GetRootAniListIdAsync(rootAniListId ?? mappedAniListIdValue, cancellationToken);
+
+                if (!keepMapping && !yearIsExplicit && proposedRoot.HasValue
+                    && _animeListMapper.AreInDifferentSeries(mappedAniListIdValue, proposedRoot.Value))
+                {
+                    proposedRoot = rootAniListId ?? mappedAniListIdValue;
+                }
 
                 if (!keepMapping && proposedRoot != mapping.anilist_id)
                 {
@@ -1015,7 +1024,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return filtered;
         }
 
-        private async Task<long?> FindBestPrequelRootAsync(long startAniListId, int targetYear, CancellationToken cancellationToken = default)
+        private async Task<long?> FindBestPrequelRootAsync(long startAniListId, int targetYear, bool allowOtherSeries, CancellationToken cancellationToken = default)
         {
             var visited = new HashSet<long>();
             var queue = new Queue<long>();
@@ -1053,7 +1062,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 foreach (var prequelId in prequels)
                 {
-                    if (!visited.Contains(prequelId))
+                    if (!visited.Contains(prequelId)
+                        && (allowOtherSeries || !_animeListMapper.AreInDifferentSeries(startAniListId, prequelId)))
                     {
                         queue.Enqueue(prequelId);
                     }

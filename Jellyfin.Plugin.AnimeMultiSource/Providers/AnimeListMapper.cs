@@ -121,12 +121,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     .ToDictionary(g => g.Key, g => SelectPreferredMapping(g))
                     ?? new Dictionary<long, AnimeMapping>();
 
-                var mappingsByKitsu = mappings
-                    .Where(x => x.kitsu_id.HasValue)
-                    .GroupBy(x => x.kitsu_id!.Value)
-                    .ToDictionary(g => g.Key, g => SelectPreferredMapping(g))
-                    ?? new Dictionary<long, AnimeMapping>();
-
                 // Only TV ids: this index identifies series, and TMDb's movie ids overlap with them.
                 // TMDB TV ids are shared by every season of a show. Pick the preferred TV row
                 // deterministically (lowest AniList id) as the root; the season provider walks
@@ -144,6 +138,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     .ToDictionary(g => g.Key, g => g.ToArray());
 
                 await BackfillFromOfflineDatabaseAsync(mappingsByAniList);
+
+                // Built after the backfill, which fills in missing Kitsu ids.
+                var mappingsByKitsu = mappings
+                    .Where(x => x.kitsu_id.HasValue)
+                    .GroupBy(x => x.kitsu_id!.Value)
+                    .ToDictionary(g => g.Key, g => SelectPreferredMapping(g));
 
                 // Built after the backfill, which fills in missing AniDB ids. AniDB ids are unique in Fribb's list; a
                 // duplicate still resolves deterministically.
@@ -391,12 +391,21 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         }
 
         /// <summary>Whether Fribb files two AniList entries under different TVDB series (false when it does not know one).</summary>
-        public bool AreInDifferentSeries(long firstAniListId, long secondAniListId)
+        /// <param name="firstAniListId">The entry of the series.</param>
+        /// <param name="secondAniListId">The entry it is compared with.</param>
+        /// <param name="firstTvdbId">The TVDB id Jellyfin has for the series, used when Fribb has none for its entry.</param>
+        public bool AreInDifferentSeries(long firstAniListId, long secondAniListId, long? firstTvdbId = null)
         {
-            return AreInDifferentSeries(GetMappingByAniListId(firstAniListId), GetMappingByAniListId(secondAniListId));
+            var first = GetMappingByAniListId(firstAniListId);
+            if (first?.TvdbId == null && firstTvdbId.HasValue)
+            {
+                first = new AnimeMapping { tvdb_id = firstTvdbId };
+            }
+
+            return AreInDifferentSeries(first, GetMappingByAniListId(secondAniListId));
         }
 
-        /// <summary>Pure: see <see cref="AreInDifferentSeries(long, long)"/>.</summary>
+        /// <summary>Pure: see <see cref="AreInDifferentSeries(long, long, long?)"/>.</summary>
         internal static bool AreInDifferentSeries(AnimeMapping? first, AnimeMapping? second)
         {
             return first?.TvdbId is long a && second?.TvdbId is long b && a != b;

@@ -90,6 +90,55 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
 
         [Fact]
+        public async Task AniDb_CountsACancelledRequestAsAnAccess()
+        {
+            var requests = 0;
+            using var cancelled = new CancellationTokenSource();
+            var api = new ApiService(new HttpClient(new Handler((_, _) =>
+            {
+                requests++;
+                cancelled.Cancel();
+                throw new TaskCanceledException();
+            })), NullLogger.Instance);
+            var id = NewId();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.GetAniDbTagsAsync(id, "client", "1", cancellationToken: cancelled.Token));
+            Assert.Empty(await api.GetAniDbTagsAsync(id, "client", "1"));
+            Assert.Equal(1, requests);
+        }
+
+        [Fact]
+        public async Task JikanStills_ReadPagesOnlyUntilTheEpisodeIsFound()
+        {
+            var pages = new List<string>();
+            var client = new HttpClient(new Handler((request, _) =>
+            {
+                var page = int.Parse(request.RequestUri!.Query.Split('=')[1], System.Globalization.CultureInfo.InvariantCulture);
+                pages.Add(request.RequestUri.Query);
+                var json = "{\"pagination\":{\"has_next_page\":" + (page < 3 ? "true" : "false") + "},\"data\":[{\"episode\":\"Episode " + page
+                    + "\",\"images\":{\"jpg\":{\"image_url\":\"https://cdn.myanimelist.net/" + page + ".jpg\"}}}]}";
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+            }));
+            var id = NewId();
+            Task<string?> Still(int episode) => JikanEpisodeImageLookup.GetImageUrlAsync(client, NullLogger.Instance, id, episode, CancellationToken.None);
+
+            Assert.Equal("https://cdn.myanimelist.net/2.jpg", await Still(2));
+            Assert.Equal("https://cdn.myanimelist.net/1.jpg", await Still(1));
+            Assert.Equal(2, pages.Count);
+            Assert.Null(await Still(9));
+            Assert.Null(await Still(8));
+            Assert.Equal(new[] { "?page=1", "?page=2", "?page=3" }, pages.ToArray());
+        }
+
+        [Fact]
+        public void FanartNullLists_BecomeEmpty()
+        {
+            var answer = System.Text.Json.JsonSerializer.Deserialize<FanartTvResponse>("{\"hdtvlogo\":null}");
+
+            Assert.Empty(answer!.HdTvLogos);
+        }
+
+        [Fact]
         public void JikanPage_KeepsOnlyLabelledEpisodesWithAnAllowedImage()
         {
             const string json = """

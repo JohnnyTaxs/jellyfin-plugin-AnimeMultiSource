@@ -94,7 +94,16 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             FanartMovieResponse? fanart = null;
             foreach (var id in ids)
             {
-                fanart = await _fanartClient.GetMovieAsync(id, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    fanart = await _fanartClient.GetMovieAsync(id, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                {
+                    // A timeout must not leave as a cancellation: Jellyfin would abort the film's whole refresh.
+                    _logger.LogWarning("Fanart.tv lookup failed for {Name} ({Reason})", item.Name, ex is OperationCanceledException ? "timeout" : ex.Message);
+                }
+
                 if (fanart != null)
                 {
                     break;

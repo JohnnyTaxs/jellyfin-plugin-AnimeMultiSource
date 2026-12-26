@@ -12,34 +12,34 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         public string? TvdbId { get; set; }
 
         [JsonPropertyName("tvposter")]
-        public List<FanartImage> TvPosters { get; set; } = new();
+        public List<FanartImage> TvPosters { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("clearart")]
-        public List<FanartImage> ClearArt { get; set; } = new();
+        public List<FanartImage> ClearArt { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("showbackground")]
-        public List<FanartImage> ShowBackgrounds { get; set; } = new();
+        public List<FanartImage> ShowBackgrounds { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("tvbanner")]
-        public List<FanartImage> TvBanners { get; set; } = new();
+        public List<FanartImage> TvBanners { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("hdtvlogo")]
-        public List<FanartImage> HdTvLogos { get; set; } = new();
+        public List<FanartImage> HdTvLogos { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("clearlogo")]
-        public List<FanartImage> ClearLogos { get; set; } = new();
+        public List<FanartImage> ClearLogos { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("tvthumb")]
-        public List<FanartImage> TvThumbs { get; set; } = new();
+        public List<FanartImage> TvThumbs { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("seasonposter")]
-        public List<FanartSeasonImage> SeasonPosters { get; set; } = new();
+        public List<FanartSeasonImage> SeasonPosters { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("seasonbanner")]
-        public List<FanartSeasonImage> SeasonBanners { get; set; } = new();
+        public List<FanartSeasonImage> SeasonBanners { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("seasonthumb")]
-        public List<FanartSeasonImage> SeasonThumbs { get; set; } = new();
+        public List<FanartSeasonImage> SeasonThumbs { get; set => field = value ?? new(); } = new();
     }
 
     public class FanartMovieResponse
@@ -54,31 +54,31 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         public string? ImdbId { get; set; }
 
         [JsonPropertyName("movieposter")]
-        public List<FanartImage> MoviePosters { get; set; } = new();
+        public List<FanartImage> MoviePosters { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("moviebackground")]
-        public List<FanartImage> MovieBackgrounds { get; set; } = new();
+        public List<FanartImage> MovieBackgrounds { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("hdmovielogo")]
-        public List<FanartImage> HdMovieLogos { get; set; } = new();
+        public List<FanartImage> HdMovieLogos { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("movielogo")]
-        public List<FanartImage> MovieLogos { get; set; } = new();
+        public List<FanartImage> MovieLogos { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("hdmovieclearart")]
-        public List<FanartImage> HdMovieClearArt { get; set; } = new();
+        public List<FanartImage> HdMovieClearArt { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("movieart")]
-        public List<FanartImage> MovieArt { get; set; } = new();
+        public List<FanartImage> MovieArt { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("moviebanner")]
-        public List<FanartImage> MovieBanners { get; set; } = new();
+        public List<FanartImage> MovieBanners { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("moviethumb")]
-        public List<FanartImage> MovieThumbs { get; set; } = new();
+        public List<FanartImage> MovieThumbs { get; set => field = value ?? new(); } = new();
 
         [JsonPropertyName("moviedisc")]
-        public List<FanartImage> MovieDiscs { get; set; } = new();
+        public List<FanartImage> MovieDiscs { get; set => field = value ?? new(); } = new();
     }
 
     public class FanartImage
