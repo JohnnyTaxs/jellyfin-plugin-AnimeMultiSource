@@ -409,7 +409,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var mappedId = await ResolveAniListIdFromOtherProviderIdsAsync(info, cancellationToken);
             if (mappedId.HasValue)
             {
-                return await GetFirstSeasonAniListIdAsync(mappedId.Value, cancellationToken);
+                return mappedId;
             }
 
             // 2) Try reading parent .plexmatch and mapping via Fribb list
@@ -464,7 +464,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     mapping = _animeListMapper.GetMappingByTmdbId(plexData.TmdbId.Value);
                 }
 
-                var rootId = await GetRootFromMappingAsync(mapping, cancellationToken);
+                var tvdbId = long.TryParse(plexData.TvdbId, out var plexTvdbId) ? plexTvdbId : GetSeriesTvdbId(info);
+                var rootId = await GetRootFromMappingAsync(mapping, tvdbId, cancellationToken);
                 if (rootId.HasValue)
                 {
                     _logger.LogInformation("Resolved AniList ID {AniListId} for series '{Title}' via .plexmatch", rootId, plexData.Title);
@@ -528,10 +529,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             // Only the series' own ids: a season's Tvdb/Tmdb id is the id of that season.
             var mapping = _animeListMapper.FindByProviderIds(info.SeriesProviderIds);
-            return await GetRootFromMappingAsync(mapping, cancellationToken);
+            return await GetRootFromMappingAsync(mapping, GetSeriesTvdbId(info), cancellationToken);
         }
 
-        private async Task<int?> GetRootFromMappingAsync(AnimeMapping? mapping, CancellationToken cancellationToken = default)
+        private async Task<int?> GetRootFromMappingAsync(AnimeMapping? mapping, long? seriesTvdbId, CancellationToken cancellationToken = default)
         {
             if (mapping == null)
             {
@@ -545,7 +546,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             return aniListId.HasValue
-                ? await GetFirstSeasonAniListIdAsync(aniListId.Value, cancellationToken)
+                ? await GetFirstSeasonAniListIdAsync(aniListId.Value, cancellationToken, seriesTvdbId)
                 : null;
         }
 

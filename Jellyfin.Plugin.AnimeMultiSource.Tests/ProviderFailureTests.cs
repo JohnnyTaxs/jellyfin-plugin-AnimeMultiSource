@@ -131,6 +131,28 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
 
         [Fact]
+        public async Task JikanStills_OfAnotherAnime_DoNotWaitForASlowOne()
+        {
+            var slowId = NewId();
+            var release = new TaskCompletionSource();
+            var client = new HttpClient(new Handler(async (request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath.Contains("/" + slowId + "/", StringComparison.Ordinal))
+                {
+                    await release.Task;
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"data\":[]}") };
+            }));
+
+            var slow = JikanEpisodeImageLookup.GetImageUrlAsync(client, NullLogger.Instance, slowId, 1, CancellationToken.None);
+            Assert.Null(await JikanEpisodeImageLookup.GetImageUrlAsync(client, NullLogger.Instance, NewId(), 1, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.False(slow.IsCompleted);
+            release.SetResult();
+            Assert.Null(await slow);
+        }
+
+        [Fact]
         public void FanartNullLists_BecomeEmpty()
         {
             var answer = System.Text.Json.JsonSerializer.Deserialize<FanartTvResponse>("{\"hdtvlogo\":null}");

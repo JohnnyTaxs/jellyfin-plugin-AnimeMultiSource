@@ -20,6 +20,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     {
         // Only a guard against a list that never ends; pages are read on demand.
         private const int MaxPages = 200;
+
+        // A very long show is read over several lookups, so that one refresh does not wait for minutes.
+        private const int MaxPagesPerLookup = 20;
         private const int MaxAttempts = 3;
         private const int MaxCacheEntries = 1000;
         private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(24);
@@ -27,7 +30,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(30);
         private static readonly Regex EpisodeText = new(@"^\s*Episode\s+(\d+)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly ConcurrentDictionary<long, StillList> Cache = new();
-        private static readonly SemaphoreSlim Gate = new(1, 1);
+        private static long _notBeforeTicks;
 
         /// <summary>The still of one episode, or null when Jikan has none, is paused or fails.</summary>
         public static async Task<string?> GetImageUrlAsync(HttpClient httpClient, ILogger logger, long malId, int episodeNumber, CancellationToken cancellationToken)
@@ -37,23 +40,15 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return url;
             }
 
-            await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var list = GetList(malId);
+            await list.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 // Pages are read until the episode turns up, and kept: the next episode starts from there, also after a failure.
-                while (!TryGetCached(malId, episodeNumber, out url))
+                for (var pages = 0; !list.TryGetAnswer(episodeNumber, out url); pages++)
                 {
-                    if (!Cache.TryGetValue(malId, out var list) || list.IsExpired)
-                    {
-                        if (Cache.Count >= MaxCacheEntries)
-                        {
-                            Cache.Clear();
-                        }
-
-                        Cache[malId] = list = new StillList();
-                    }
-
-                    if (!await FetchNextPageAsync(httpClient, logger, malId, list, cancellationToken).ConfigureAwait(false))
+                    if (pages >= MaxPagesPerLookup
+                        || !await FetchNextPageAsync(httpClient, logger, malId, list, cancellationToken).ConfigureAwait(false))
                     {
                         return null;
                     }
@@ -63,7 +58,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
             finally
             {
-                Gate.Release();
+                list.Gate.Release();
             }
         }
 
@@ -92,19 +87,26 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return page?.Pagination?.HasNextPage == true;
         }
 
-        // True when the answer is known: the still, or null because the whole list was read and has none.
         private static bool TryGetCached(long malId, int episodeNumber, out string? url)
         {
             url = null;
-            return Cache.TryGetValue(malId, out var list)
-                && !list.IsExpired
-                && (list.Images.TryGetValue(episodeNumber, out url) || list.NextPage == null);
+            return Cache.TryGetValue(malId, out var list) && !list.IsExpired && list.TryGetAnswer(episodeNumber, out url);
         }
 
-        // False when the page could not be read. The caller holds the gate.
+        private static StillList GetList(long malId)
+        {
+            if (Cache.Count >= MaxCacheEntries)
+            {
+                Cache.Clear();
+            }
+
+            return Cache.AddOrUpdate(malId, _ => new StillList(), (_, list) => list.IsExpired ? new StillList() : list);
+        }
+
+        // False when the page could not be read. The caller holds the list's gate.
         private static async Task<bool> FetchNextPageAsync(HttpClient httpClient, ILogger logger, long malId, StillList list, CancellationToken cancellationToken)
         {
-            var page = list.NextPage ?? 1;
+            var page = list.NextPage;
             var context = $"episode images of MAL {malId}, page {page}";
 
             for (var attempt = 1; attempt <= MaxAttempts; attempt++)
@@ -115,8 +117,20 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return false;
                 }
 
+                // Jikan's Retry-After holds for every anime. A long one is not waited for: the lookup gives up until it has passed.
+                var wait = new DateTimeOffset(Interlocked.Read(ref _notBeforeTicks), TimeSpan.Zero) - DateTimeOffset.UtcNow;
+                if (wait > MaxRetryWait)
+                {
+                    logger.LogDebug("Skipping Jikan {Context}: rate limited for another {Seconds:F0} s", context, wait.TotalSeconds);
+                    return false;
+                }
+
+                if (wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
+                }
+
                 await ApiService.EnforceJikanRateLimitAsync(cancellationToken).ConfigureAwait(false);
-                TimeSpan wait;
                 try
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -140,12 +154,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                         var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
                         ApiService.RecordJikanResult(true, context, string.Empty, logger);
                         var more = status != 404 && ReadPage(json, list.Images);
-                        list.NextPage = more && page < MaxPages ? page + 1 : null;
+                        list.NextPage = more && page < MaxPages ? page + 1 : 0;
                         logger.LogDebug("Read Jikan {Context}: {Count} stills so far", context, list.Images.Count);
                         return true;
                     }
 
-                    wait = ApiService.GetRetryAfterDelay(response, TimeSpan.FromSeconds(5 * attempt));
+                    var retryAfter = ApiService.GetRetryAfterDelay(response, TimeSpan.FromSeconds(5 * attempt));
+                    Interlocked.Exchange(ref _notBeforeTicks, Math.Max(Interlocked.Read(ref _notBeforeTicks), (DateTimeOffset.UtcNow + retryAfter).UtcTicks));
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -166,11 +181,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     logger.LogWarning(ex, "Jikan's answer for {Context} could not be read", context);
                     return false;
                 }
-
-                if (attempt < MaxAttempts)
-                {
-                    await Task.Delay(wait > MaxRetryWait ? MaxRetryWait : wait, cancellationToken).ConfigureAwait(false);
-                }
             }
 
             ApiService.RecordJikanResult(false, context, "still rate limited after retries", logger);
@@ -180,13 +190,29 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private sealed class StillList
         {
             private readonly DateTimeOffset _createdAt = DateTimeOffset.UtcNow;
+            private volatile int _nextPage = 1;
+
+            /// <summary>Held while pages of this anime are read; other anime are not kept waiting.</summary>
+            public SemaphoreSlim Gate { get; } = new(1, 1);
 
             public ConcurrentDictionary<int, string> Images { get; } = new();
 
-            /// <summary>The first page not read yet; null once the list is complete.</summary>
-            public int? NextPage { get; set; } = 1;
+            /// <summary>The first page not read yet; 0 once the list is complete. Set after the page's stills are in.</summary>
+            public int NextPage
+            {
+                get => _nextPage;
+                set => _nextPage = value;
+            }
 
             public bool IsExpired => DateTimeOffset.UtcNow - _createdAt >= CacheDuration;
+
+            /// <summary>True when the answer is known: the still, or null because the whole list was read and has none.</summary>
+            public bool TryGetAnswer(int episodeNumber, out string? url)
+            {
+                // Completeness is read first: a list completed after that check may hold the still this lookup would miss.
+                var complete = NextPage == 0;
+                return Images.TryGetValue(episodeNumber, out url) || complete;
+            }
         }
     }
 }
