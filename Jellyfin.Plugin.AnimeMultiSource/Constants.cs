@@ -22,6 +22,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource
         public const string FribbAnimeListsUrl = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json";
         public const string AnimeOfflineDatabaseUrl = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-offline-database-reduced.json";
 
+        /// <summary>
+        /// Tenrai, an unofficial MyAnimeList API that answers with Jikan v4's JSON. Jikan's own public API closed on
+        /// 2026-10-01; the code and the saved settings still call this source Jikan.
+        /// </summary>
+        public const string MalApiUrl = "https://api.tenrai.org/v1";
+
         // File names
         public const string PlexMatchFileName = ".plexmatch";
 

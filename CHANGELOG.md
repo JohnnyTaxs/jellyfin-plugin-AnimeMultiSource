@@ -1,7 +1,14 @@
 # Changelog
 
+## 1.3.3.0 - 2026-12-26
+- MyAnimeList data (ratings, descriptions, genres, studios, people, search) works again: it now comes from Tenrai (tenrai.org), a free unofficial API that needs no key. The previous source, Jikan, closed its public API on 1 October 2026, which also made refreshes slow. Your settings are kept; the settings page now says "MyAnimeList" instead of "Jikan".
+- Tenrai's request limits are respected: when it asks to wait, every later request waits, and refusals are not retried but pause it after three in a row.
+- When AniList has fewer than five people for a title, those added from MyAnimeList are the Japanese voice actors only, of up to 50 characters (main roles first, then the most liked on MyAnimeList), with their picture and the given name first as on AniList. Before, every dub's cast was added, without pictures.
+- Episode stills no longer look at MyAnimeList: its thumbnails were very small and were never accepted. The order is TVDB, Kitsu, TMDB, and the separate "Jikan Episode Images" provider is gone.
+- Specials (season 0) that still show the people or ids of a single special after the update to 1.3.2.0: Jellyfin keeps those also with "Replace all metadata", so remove them with "Edit metadata" on the season.
+
 ## 1.3.2.0 - 2026-12-26
-- Specials (season 0) only get their name: they no longer take one special's dates, rating, genres, studios, people and tags. Values an earlier version wrote stay until a "Replace all metadata" refresh.
+- Specials (season 0) only get their name: they no longer take one special's dates, rating, genres, studios, people and tags. Values an earlier version wrote stay until a "Replace all metadata" refresh; people and ids stay even then (see 1.3.3.0).
 - A corrected `.plexmatch` wins over the ids stored on the series for its seasons too, and its `tmdbid` now really wins over conflicting TVDB/IMDb ids.
 - At the same place in a season, a TV entry is chosen before a film or OVA. AniList's sequel links, the last resort, no longer lead into side stories or count a short film as a season.
 - Movies keep their AniDB, TMDb and IMDb ids after the first refresh with the anime-lists API off, so their tags come from AniDB again; a Kitsu, AniDB or TMDb id of a TV entry no longer identifies a movie.

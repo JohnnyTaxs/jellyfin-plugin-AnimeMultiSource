@@ -26,7 +26,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         private readonly ILogger<TvdbEpisodeImageProvider> _logger;
         private readonly TvdbApiClient _tvdbClient;
-        private readonly HttpClient _jikanClient;
+        private readonly HttpClient _httpClient;
         private readonly AnimeListMapper _animeListMapper;
         private readonly PlexMatchParser _plexMatchParser;
         private static readonly object TmdbRateLock = new();
@@ -47,13 +47,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
             };
 
-            var httpClient = new HttpClient(handler);
-            httpClient.DefaultRequestHeaders.Add("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
+            var tvdbHttpClient = new HttpClient(handler);
+            tvdbHttpClient.DefaultRequestHeaders.Add("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
 
-            _tvdbClient = new TvdbApiClient(httpClient, logger, Constants.TvdbProjectApiKey);
-            _jikanClient = new HttpClient(handler);
-            _jikanClient.DefaultRequestHeaders.Add("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
-            _animeListMapper = new AnimeListMapper(_jikanClient, logger);
+            _tvdbClient = new TvdbApiClient(tvdbHttpClient, logger, Constants.TvdbProjectApiKey);
+            _httpClient = new HttpClient(handler);
+            _httpClient.DefaultRequestHeaders.Add("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
+            _animeListMapper = new AnimeListMapper(_httpClient, logger);
             _plexMatchParser = new PlexMatchParser(logger);
         }
 
@@ -84,7 +84,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var tvdbId = episode.GetProviderId(MetadataProvider.Tvdb);
             if (string.IsNullOrWhiteSpace(tvdbId) || !int.TryParse(tvdbId, out var episodeId))
             {
-                _logger.LogInformation("Episode {Name} missing TVDB provider id; trying Jikan/MAL and Kitsu", episode.Name);
+                _logger.LogInformation("Episode {Name} missing TVDB provider id; trying Kitsu", episode.Name);
                 return await GetFallbackImagesAsync(episode, cancellationToken);
             }
 
@@ -101,8 +101,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
             catch (Exception ex)
             {
-                // A TVDB outage must still fall through to Jikan/Kitsu/TMDB.
-                _logger.LogWarning(ex, "TVDB episode image lookup failed for {Name}; trying Jikan/MAL", episode.Name);
+                // A TVDB outage must still fall through to Kitsu/TMDB.
+                _logger.LogWarning(ex, "TVDB episode image lookup failed for {Name}; trying Kitsu", episode.Name);
                 return await GetFallbackImagesAsync(episode, cancellationToken);
             }
 
@@ -121,19 +121,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 });
             }
 
-            _logger.LogInformation("TVDB has no image for episode {EpisodeId}; trying Jikan/MAL", episodeId);
+            _logger.LogInformation("TVDB has no image for episode {EpisodeId}; trying Kitsu", episodeId);
             return await GetFallbackImagesAsync(episode, cancellationToken);
         }
 
         private async Task<IEnumerable<RemoteImageInfo>> GetFallbackImagesAsync(Episode episode, CancellationToken cancellationToken)
         {
-            var jikanImages = ImageUrlValidator.Filter(await GetJikanImageAsync(episode, cancellationToken));
-            if (jikanImages.Any())
-            {
-                return jikanImages;
-            }
-
-            _logger.LogInformation("Jikan has no usable image for {Name}; trying Kitsu", episode.Name);
             var kitsuImages = ImageUrlValidator.Filter(await GetKitsuImageAsync(episode, cancellationToken));
             if (kitsuImages.Any())
             {
@@ -142,41 +135,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             _logger.LogInformation("Kitsu has no usable image for {Name}; trying TMDB", episode.Name);
             return ImageUrlValidator.Filter(await GetTmdbImageAsync(episode, cancellationToken));
-        }
-
-        private async Task<IEnumerable<RemoteImageInfo>> GetJikanImageAsync(Episode episode, CancellationToken cancellationToken)
-        {
-            if (ApiService.IsJikanPaused)
-            {
-                _logger.LogDebug("Skipping Jikan episode image lookup for {Name}: Jikan is paused after repeated failures", episode.Name);
-                return Array.Empty<RemoteImageInfo>();
-            }
-
-            var malId = await ResolveMalIdAsync(episode, cancellationToken);
-            var numbers = GetEpisodeNumbers(episode);
-            if (!malId.HasValue || !numbers.Episode.HasValue)
-            {
-                _logger.LogInformation("No MAL ID available for {Name}; skipping Jikan image lookup", episode.Name);
-                return Array.Empty<RemoteImageInfo>();
-            }
-
-            var imageUrl = await JikanEpisodeImageLookup.GetImageUrlAsync(_jikanClient, _logger, malId.Value, numbers.Episode.Value, cancellationToken);
-            if (imageUrl == null)
-            {
-                _logger.LogInformation("Jikan has no image for MAL {MalId} episode {EpisodeNumber}", malId, numbers.Episode);
-                return Array.Empty<RemoteImageInfo>();
-            }
-
-            _logger.LogInformation("Returning Jikan episode image for {Name}: {Url}", episode.Name, imageUrl);
-            return new[]
-            {
-                new RemoteImageInfo
-                {
-                    ProviderName = Name,
-                    Url = imageUrl,
-                    Type = ImageType.Primary
-                }
-            };
         }
 
         private static long? GetSeasonMalId(Episode episode)
@@ -189,79 +147,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         {
             var rawAniListId = episode.Season?.GetProviderId(Constants.AniListProviderId);
             return long.TryParse(rawAniListId, out var aniListId) ? aniListId : null;
-        }
-
-        private async Task<long?> ResolveMalIdAsync(Episode episode, CancellationToken cancellationToken)
-        {
-            // Seasons are separate MAL entries for most modern anime. Prefer the season id the
-            // season provider stored, otherwise S2E1 would resolve to season 1's episode 1.
-            var seasonMalId = GetSeasonMalId(episode);
-            if (seasonMalId.HasValue)
-            {
-                return seasonMalId;
-            }
-
-            var seasonAniListId = GetSeasonAniListId(episode);
-            if (seasonAniListId.HasValue)
-            {
-                try
-                {
-                    await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
-                    var seasonMapping = _animeListMapper.GetMappingByAniListId(seasonAniListId.Value);
-                    if (seasonMapping?.mal_id is long mappedMalId && mappedMalId > 0)
-                    {
-                        return mappedMalId;
-                    }
-                }
-                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-                {
-                    _logger.LogWarning(ex, "Failed to resolve MAL ID for season AniList {AniListId}", seasonAniListId);
-                }
-            }
-
-            // Specials and later seasons are not episodes of the series root. Without a
-            // season-level id, episode 1 of the root would be the wrong still.
-            if (episode.ParentIndexNumber is 0 or > 1)
-            {
-                return null;
-            }
-
-            var rawMalId = episode.Series?.GetProviderId(Constants.MalProviderId);
-            if (long.TryParse(rawMalId, out var malId))
-            {
-                return malId;
-            }
-
-            var seriesPath = ResolveSeriesPath(episode);
-            if (string.IsNullOrWhiteSpace(seriesPath))
-            {
-                return null;
-            }
-
-            var plexMatchPath = Path.Combine(seriesPath, Constants.PlexMatchFileName);
-            if (!File.Exists(plexMatchPath))
-            {
-                return null;
-            }
-
-            try
-            {
-                var plexData = _plexMatchParser.ParsePlexMatch(await File.ReadAllTextAsync(plexMatchPath, cancellationToken));
-                if (plexData.MalId.HasValue)
-                {
-                    _logger.LogInformation("Resolved MAL ID {MalId} directly from {Path}", plexData.MalId, plexMatchPath);
-                    return plexData.MalId.Value;
-                }
-
-                await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
-                var mapping = _animeListMapper.FindByPlexMatch(plexData);
-                return mapping?.mal_id;
-            }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-            {
-                _logger.LogWarning(ex, "Failed to resolve MAL ID from .plexmatch for {Path}", plexMatchPath);
-                return null;
-            }
         }
 
         private async Task<IEnumerable<RemoteImageInfo>> GetKitsuImageAsync(Episode episode, CancellationToken cancellationToken)
@@ -279,7 +164,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 // Kitsu supports filtering by the entry-local episode number; scanning the whole
                 // entry page by page was up to 51 requests per episode and never passed offset 1000.
                 var url = $"https://kitsu.io/api/edge/anime/{Uri.EscapeDataString(kitsuId)}/episodes?filter%5Bnumber%5D={numbers.Episode.Value}&page%5Blimit%5D=20";
-                using var response = await GetWithTimeoutAsync(_jikanClient, url, cancellationToken);
+                using var response = await GetWithTimeoutAsync(_httpClient, url, cancellationToken);
                 if (!response.IsSuccessStatusCode)
                 {
                     _logger.LogInformation("Kitsu returned {StatusCode} for anime {KitsuId} episode {EpisodeNumber}", response.StatusCode, kitsuId, numbers.Episode);
@@ -586,7 +471,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
                 }
 
-                var response = await SendWithTimeoutAsync(_jikanClient, request, cancellationToken);
+                var response = await SendWithTimeoutAsync(_httpClient, request, cancellationToken);
                 if (response.StatusCode != System.Net.HttpStatusCode.TooManyRequests || attempt == 3)
                 {
                     return response;
@@ -639,7 +524,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
         }
 
-        // A stuck Jikan/Kitsu/TMDB request must not hold up an image refresh for HttpClient's
+        // A stuck Kitsu/TMDB request must not hold up an image refresh for HttpClient's
         // 100 s default. Keep the shared client for its connection pool, but bound each API call.
         private static async Task<HttpResponseMessage> GetWithTimeoutAsync(HttpClient client, string url, CancellationToken cancellationToken)
         {

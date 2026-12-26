@@ -70,9 +70,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             WriteIndented = false,
             Converters = { new JsonStringEnumConverter() }
         };
-        private static readonly object JikanRateLock = new();
-        private static DateTimeOffset _lastJikanRequest = DateTimeOffset.MinValue;
-        private const int JikanMinSpacingMs = 2500;
+        private static readonly SemaphoreSlim JikanGate = new(1, 1);
+        // Read and written only while holding JikanGate.
+        private static DateTimeOffset _nextJikanRequest = DateTimeOffset.MinValue;
+        // Tenrai allows 4 requests a second and 120 a minute per address, whichever program sends them.
+        private const int JikanMinSpacingMs = 1000;
         private static readonly TimeSpan ExternalRequestTimeout = TimeSpan.FromSeconds(15);
         private static readonly object AniDbBanLock = new();
         private static DateTimeOffset _aniDbBanUntil = DateTimeOffset.MinValue;
@@ -115,15 +117,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 // Convert long to int for API call (MAL IDs should fit in int)
                 if (malId > int.MaxValue)
                 {
-                    _logger.LogWarning("MAL ID {MalId} is too large for Jikan API", malId);
+                    _logger.LogWarning("MAL ID {MalId} is too large for the MAL API", malId);
                     return null;
                 }
 
                 var intMalId = (int)malId;
 
-                // Jikan API v4
-                var url = $"https://api.jikan.moe/v4/anime/{intMalId}";
-                _logger.LogDebug("Fetching Jikan data from: {Url}", url);
+                var url = $"{Constants.MalApiUrl}/anime/{intMalId}";
+                _logger.LogDebug("Fetching MAL data from: {Url}", url);
 
                 using var response = await SendJikanRequestAsync(url, "anime", cancellationToken);
                 if (response == null)
@@ -139,7 +140,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 }
                 else
                 {
-                    _logger.LogWarning("Jikan API returned status code: {StatusCode}", response.StatusCode);
+                    _logger.LogWarning("The MAL API returned status code: {StatusCode}", response.StatusCode);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -148,7 +149,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error fetching Jikan data for MAL ID {MalId}", malId);
+                _logger.LogError(ex, "Error fetching MAL data for MAL ID {MalId}", malId);
             }
 
             return null;
@@ -535,7 +536,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 using var response = await _httpClient.PostAsync("https://graphql.anilist.co", content, timeout.Token);
                 if (!response.IsSuccessStatusCode)
                 {
-                    _logger.LogWarning("AniList search returned status code: {StatusCode}; trying Jikan/MAL", response.StatusCode);
+                    _logger.LogWarning("AniList search returned status code: {StatusCode}; trying MAL", response.StatusCode);
                 }
                 else
                 {
@@ -546,7 +547,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                         return aniListResults;
                     }
 
-                    _logger.LogWarning("AniList search returned no results for {Query}; trying Jikan/MAL", query);
+                    _logger.LogWarning("AniList search returned no results for {Query}; trying MAL", query);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -566,17 +567,17 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         {
             try
             {
-                var url = $"https://api.jikan.moe/v4/anime?q={Uri.EscapeDataString(query)}&limit=20&sfw=true";
+                var url = $"{Constants.MalApiUrl}/anime?q={Uri.EscapeDataString(query)}&limit=20&sfw=true";
 
                 // Route manual search through the same timeout/circuit breaker as metadata lookups.
                 using var response = await SendJikanRequestAsync(url, "search", cancellationToken);
                 if (response == null)
                 {
-                    _logger.LogWarning("Jikan search unavailable for {Query}; trying Kitsu", query);
+                    _logger.LogWarning("MAL search unavailable for {Query}; trying Kitsu", query);
                 }
                 else if (!response.IsSuccessStatusCode)
                 {
-                    _logger.LogWarning("Jikan search returned status code: {StatusCode}; trying Kitsu", response.StatusCode);
+                    _logger.LogWarning("MAL search returned status code: {StatusCode}; trying Kitsu", response.StatusCode);
                 }
                 else
                 {
@@ -614,7 +615,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error searching Jikan for {Query}", query);
+                _logger.LogError(ex, "Error searching MAL for {Query}", query);
             }
 
             return await SearchKitsuAnimeAsync(query, cancellationToken);
@@ -1108,7 +1109,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     people.AddRange(aniListPeople);
                 }
 
-                // If we don't have enough people, try Jikan as fallback
+                // If we don't have enough people, try MAL as fallback
                 if (people.Count < 5 && malId > 0)
                 {
                     var jikanPeople = await GetJikanPeopleAsync(malId, cancellationToken);
@@ -1242,7 +1243,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 if (malId > int.MaxValue) return new List<PersonInfo>();
                 var intMalId = (int)malId;
 
-                var url = $"https://api.jikan.moe/v4/anime/{intMalId}/characters";
+                var url = $"{Constants.MalApiUrl}/anime/{intMalId}/characters";
                 using var response = await SendJikanRequestAsync(url, "people", cancellationToken);
 
                 if (response != null && response.IsSuccessStatusCode)
@@ -1258,7 +1259,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error fetching Jikan people data for MAL ID {MalId}", malId);
+                _logger.LogError(ex, "Error fetching people data for MAL ID {MalId}", malId);
             }
 
             return new List<PersonInfo>();
@@ -1310,35 +1311,33 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return people;
         }
 
-        private List<PersonInfo> ParseJikanPeople(List<JikanCharacter>? characters)
+        /// <summary>
+        /// The Japanese cast, written as AniList's is: MAL lists every dub, and names as "Family, Given".
+        /// </summary>
+        internal static List<PersonInfo> ParseJikanPeople(List<JikanCharacter>? characters)
         {
-            var people = new List<PersonInfo>();
-
-            if (characters != null)
-            {
-                foreach (var character in characters)
-                {
-                    if (character?.Character == null)
-                        continue;
-
-                    // Only add voice actors; skip character entries
-                    if (character.VoiceActors != null)
+            // As many characters as the AniList query asks for: One Piece has 1,200. MAL's list is not sorted by importance.
+            return (characters ?? new List<JikanCharacter>())
+                .Where(character => character?.Character != null)
+                .OrderBy(character => string.Equals(character.Role, "Main", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenByDescending(character => character.Favorites ?? 0)
+                .Take(50)
+                .SelectMany(character => (character.VoiceActors ?? new List<JikanVoiceActor>())
+                    .Where(va => string.Equals(va?.Language, "Japanese", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(va?.Person?.Name))
+                    .Select(va => new PersonInfo
                     {
-                        foreach (var va in character.VoiceActors)
-                        {
-                            people.Add(new PersonInfo
-                            {
-                                Name = va.Person?.Name ?? "Unknown VA",
-                                Role = $"Voice - {character.Character.Name}",
-                                // Keep this compatible with the current Jellyfin PersonInfo model.
-                                ImageUrl = SafeImageUrl(va.Person?.Images?.WebP?.ImageUrl)
-                            });
-                        }
-                    }
-                }
-            }
+                        Name = GivenNameFirst(va.Person!.Name!),
+                        Role = $"Voice - {GivenNameFirst(character.Character!.Name ?? string.Empty)}",
+                        ImageUrl = SafeImageUrl(va.Person.Images?.Jpg?.ImageUrl)
+                    }))
+                .ToList();
+        }
 
-            return people;
+        private static string GivenNameFirst(string name)
+        {
+            var parts = name.Split(',', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length == 2 ? $"{parts[1]} {parts[0]}" : name.Trim();
         }
 
         public List<SeasonRelation> GetSequelRelations(AniListMedia aniList)
@@ -1992,30 +1991,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return delay > MaxRetryAfterDelay ? MaxRetryAfterDelay : delay;
         }
 
-        // Shared by metadata lookups and the episode-image fallback so all Jikan traffic uses the
-        // same spacing, pause state, and timeout regardless of which provider started it.
-        internal static async Task EnforceJikanRateLimitAsync(CancellationToken cancellationToken = default)
-        {
-            int waitMs;
-            lock (JikanRateLock)
-            {
-                var now = DateTimeOffset.UtcNow;
-                var sinceLast = now - _lastJikanRequest;
-                waitMs = Math.Max(0, JikanMinSpacingMs - (int)sinceLast.TotalMilliseconds);
-                _lastJikanRequest = now.AddMilliseconds(waitMs);
-            }
-
-            if (waitMs > 0)
-            {
-                await Task.Delay(waitMs, cancellationToken);
-            }
-        }
-
-        // Jikan (the MAL API) has outages where requests hang until HttpClient's 100 s default timeout,
-        // and a single series refresh makes several Jikan calls - minutes of waiting per item. Give up on
-        // a request after JikanRequestTimeout, and after a few failures in a row stop calling Jikan for
+        // The MAL API can have outages where requests hang until HttpClient's 100 s default timeout,
+        // and a single series refresh makes several calls - minutes of waiting per item. Give up on
+        // a request after JikanRequestTimeout, and after a few failures in a row stop calling it for
         // a while: everything it supplies has an AniList fallback.
         private static readonly TimeSpan JikanRequestTimeout = TimeSpan.FromSeconds(15);
+        // How long one lookup may take before its last request starts, the queue and the waits the API asks for included.
+        // Longer is not worth holding a refresh for: the lookup is skipped, which is no failure of the API.
+        private static readonly TimeSpan JikanMaxWait = TimeSpan.FromSeconds(30);
         private const int JikanFailuresBeforePause = 3;
         private static readonly TimeSpan JikanPauseDuration = TimeSpan.FromMinutes(10);
         private static readonly object JikanHealthLock = new();
@@ -2025,7 +2008,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static bool _jikanRecovering;
         private static DateTimeOffset _jikanPausedUntil = DateTimeOffset.MinValue;
 
-        public static bool IsJikanPaused
+        private static bool IsJikanPaused
         {
             get
             {
@@ -2036,7 +2019,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
         }
 
-        internal static void RecordJikanResult(bool success, string context, string reason, ILogger logger)        {
+        private static void RecordJikanResult(bool success, string context, string reason, ILogger logger)
+        {
             lock (JikanHealthLock)
             {
                 if (success)
@@ -2054,11 +2038,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 }
 
                 _jikanConsecutiveFailures++;
-                // First request(s) after a pause ended: Jikan was known to be down, so one failure
+                // First request(s) after a pause ended: it was known to be down, so one failure
                 // is enough to pause again, for twice as long (10, 20, 40, 80, then 120 minutes).
                 if (!_jikanRecovering && _jikanConsecutiveFailures < JikanFailuresBeforePause)
                 {
-                    logger.LogWarning("Jikan (MAL) request for {Context} failed ({Reason}); {Count}/{Max} before pausing Jikan",                        context, reason, _jikanConsecutiveFailures, JikanFailuresBeforePause);
+                    logger.LogWarning("MAL request for {Context} failed ({Reason}); {Count}/{Max} before pausing MAL",
+                        context, reason, _jikanConsecutiveFailures, JikanFailuresBeforePause);
                     return;
                 }
 
@@ -2069,61 +2054,108 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 _jikanPausedUntil = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(_jikanPauseMinutes);
                 _jikanConsecutiveFailures = 0;
                 _jikanRecovering = true;
-                logger.LogWarning("Jikan (MAL) failed {Max} times in a row (last: {Reason}); skipping Jikan for {Minutes} min, until {Until:HH:mm}, and using AniList data only",                    failures, reason, _jikanPauseMinutes, _jikanPausedUntil.ToLocalTime());
+                logger.LogWarning("MAL failed {Max} times in a row (last: {Reason}); skipping MAL for {Minutes} min, until {Until:HH:mm}, and using AniList data only",
+                    failures, reason, _jikanPauseMinutes, _jikanPausedUntil.ToLocalTime());
             }
         }
 
-        private async Task<HttpResponseMessage?> SendJikanRequestAsync(string url, string context, CancellationToken cancellationToken = default)        {
-            for (var attempt = 1; attempt <= 3; attempt++)
+        private async Task<HttpResponseMessage?> SendJikanRequestAsync(string url, string context, CancellationToken cancellationToken = default)
+        {
+            const int MaxAttempts = 3;
+            var deadline = DateTimeOffset.UtcNow + JikanMaxWait;
+            for (var attempt = 1; attempt <= MaxAttempts; attempt++)
             {
-                if (IsJikanPaused)
+                // One request at a time for all providers, as Tenrai asks: whoever waits here sees the pause or the
+                // wait that the request before it caused, and a cancelled lookup leaves the queue without a trace.
+                var queueTime = deadline - DateTimeOffset.UtcNow;
+                if (!await JikanGate.WaitAsync(queueTime > TimeSpan.Zero ? queueTime : TimeSpan.Zero, cancellationToken))
                 {
-                    _logger.LogDebug("Skipping Jikan request for {Context}: Jikan is paused after repeated failures", context);
+                    _logger.LogInformation("Skipping MAL request for {Context}: too many requests are waiting", context);
                     return null;
                 }
 
-                await EnforceJikanRateLimitAsync(cancellationToken);
-                HttpResponseMessage response;
                 try
                 {
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    timeout.CancelAfter(JikanRequestTimeout);
-                    response = await _httpClient.GetAsync(url, timeout.Token);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ex is TaskCanceledException or HttpRequestException)
-                {
-                    RecordJikanResult(false, context, ex is TaskCanceledException ? $"no response from Jikan within {JikanRequestTimeout.TotalSeconds:F0} s" : ex.Message, _logger);                    return null;
-                }
+                    if (IsJikanPaused)
+                    {
+                        _logger.LogDebug("Skipping MAL request for {Context}: MAL is paused after repeated failures", context);
+                        return null;
+                    }
 
-                if (response.IsSuccessStatusCode)
-                {
-                    RecordJikanResult(true, context, string.Empty, _logger);                    return response;
-                }
+                    var wait = _nextJikanRequest - DateTimeOffset.UtcNow;
+                    if (wait > TimeSpan.Zero && DateTimeOffset.UtcNow + wait > deadline)
+                    {
+                        _logger.LogInformation("Skipping MAL request for {Context}: the next one may only start in {Seconds:F0} s", context, wait.TotalSeconds);
+                        return null;
+                    }
 
-                // 5xx (including 503) means Jikan or MAL behind it is down: waiting won't help.
-                if ((int)response.StatusCode >= 500)
-                {
-                    RecordJikanResult(false, context, $"HTTP {(int)response.StatusCode}", _logger);                    response.Dispose();
-                    return null;
-                }
+                    if (wait > TimeSpan.Zero)
+                    {
+                        await Task.Delay(wait, cancellationToken);
+                    }
 
-                if (response.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    var retryAfter = GetRetryAfterDelay(response, TimeSpan.FromSeconds(5 * attempt));
-                    var backoff = AddJitter(retryAfter > TimeSpan.FromSeconds(30) ? TimeSpan.FromSeconds(30) : retryAfter);
-                    _logger.LogWarning("Jikan rate limited for {Context}; backing off {DelayMs} ms before retry {Attempt}", context, backoff.TotalMilliseconds, attempt);
-                    response.Dispose();
-                    await Task.Delay(backoff, cancellationToken);                    continue;
-                }
+                    _nextJikanRequest = DateTimeOffset.UtcNow.AddMilliseconds(JikanMinSpacingMs);
+                    HttpResponseMessage response;
+                    try
+                    {
+                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        timeout.CancelAfter(JikanRequestTimeout);
+                        response = await _httpClient.GetAsync(url, timeout.Token);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (ex is TaskCanceledException or HttpRequestException)
+                    {
+                        RecordJikanResult(false, context, ex is TaskCanceledException ? $"no response within {JikanRequestTimeout.TotalSeconds:F0} s" : ex.Message, _logger);
+                        return null;
+                    }
 
-                return response;
+                    if (response.IsSuccessStatusCode)
+                    {
+                        RecordJikanResult(true, context, string.Empty, _logger);
+                        return response;
+                    }
+
+                    var limited = response.StatusCode == HttpStatusCode.TooManyRequests;
+                    if (limited || (response.StatusCode == HttpStatusCode.ServiceUnavailable && response.Headers.RetryAfter != null))
+                    {
+                        var backoff = AddJitter(GetRetryAfterDelay(response, TimeSpan.FromSeconds(5 * attempt)));
+                        _nextJikanRequest = DateTimeOffset.UtcNow + backoff;
+                        if (limited)
+                        {
+                            _logger.LogWarning("MAL rate limited for {Context}; no request for {Seconds:F0} s (attempt {Attempt})", context, backoff.TotalSeconds, attempt);
+                            response.Dispose();
+                            if (attempt == MaxAttempts)
+                            {
+                                // Before the gate opens, so that the next in the queue sees the pause this may cause.
+                                RecordJikanResult(false, context, "still rate limited after retries", _logger);
+                                return null;
+                            }
+
+                            continue;
+                        }
+                    }
+
+                    // 5xx means the API or MAL behind it is down: retrying at once won't help. A 403 is Tenrai's answer
+                    // to an address it blocked, for up to a day: asking on would only prolong it.
+                    if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.Forbidden)
+                    {
+                        RecordJikanResult(false, context, $"HTTP {(int)response.StatusCode}", _logger);
+                        response.Dispose();
+                        return null;
+                    }
+
+                    return response;
+                }
+                finally
+                {
+                    JikanGate.Release();
+                }
             }
 
-            RecordJikanResult(false, context, "still rate limited after retries", _logger);            return null;
+            return null;
         }
 
         private TimeSpan AddJitter(TimeSpan baseDelay)

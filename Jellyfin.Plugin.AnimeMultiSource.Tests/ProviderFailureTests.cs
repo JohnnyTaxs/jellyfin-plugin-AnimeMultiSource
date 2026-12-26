@@ -108,48 +108,76 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
 
         [Fact]
-        public async Task JikanStills_ReadPagesOnlyUntilTheEpisodeIsFound()
+        public async Task Mal_WaitsAsLongAsAsked_AndDoesNotRepeatARefusal()
         {
-            var pages = new List<string>();
-            var client = new HttpClient(new Handler((request, _) =>
-            {
-                var page = int.Parse(request.RequestUri!.Query.Split('=')[1], System.Globalization.CultureInfo.InvariantCulture);
-                pages.Add(request.RequestUri.Query);
-                var json = "{\"pagination\":{\"has_next_page\":" + (page < 3 ? "true" : "false") + "},\"data\":[{\"episode\":\"Episode " + page
-                    + "\",\"images\":{\"jpg\":{\"image_url\":\"https://cdn.myanimelist.net/" + page + ".jpg\"}}}]}";
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
-            }));
             var id = NewId();
-            Task<string?> Still(int episode) => JikanEpisodeImageLookup.GetImageUrlAsync(client, NullLogger.Instance, id, episode, CancellationToken.None);
+            var times = new List<DateTimeOffset>();
+            var statuses = new Queue<HttpStatusCode>(new[] { HttpStatusCode.TooManyRequests, HttpStatusCode.OK, HttpStatusCode.Forbidden, HttpStatusCode.OK });
+            var api = new ApiService(new HttpClient(new Handler((request, _) =>
+            {
+                Assert.Equal($"https://api.tenrai.org/v1/anime/{id}", request.RequestUri!.AbsoluteUri);
+                times.Add(DateTimeOffset.UtcNow);
+                var response = new HttpResponseMessage(statuses.Dequeue()) { Content = new StringContent("{\"data\":{\"title\":\"A\",\"score\":null,\"genres\":[]}}") };
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(3));
+                }
 
-            Assert.Equal("https://cdn.myanimelist.net/2.jpg", await Still(2));
-            Assert.Equal("https://cdn.myanimelist.net/1.jpg", await Still(1));
-            Assert.Equal(2, pages.Count);
-            Assert.Null(await Still(9));
-            Assert.Null(await Still(8));
-            Assert.Equal(new[] { "?page=1", "?page=2", "?page=3" }, pages.ToArray());
+                return Task.FromResult(response);
+            })), NullLogger.Instance);
+
+            Assert.Equal("A", (await api.GetJikanAnimeAsync(id))?.Title);
+            Assert.True(times[1] - times[0] >= TimeSpan.FromSeconds(3));
+            Assert.Null(await api.GetJikanAnimeAsync(id));
+            Assert.Equal(3, times.Count);
+
+            // The good answer also clears the failure, which is shared by every test.
+            Assert.NotNull(await api.GetJikanAnimeAsync(id));
         }
 
         [Fact]
-        public async Task JikanStills_OfAnotherAnime_DoNotWaitForASlowOne()
+        public async Task Mal_ARequestAlreadyQueued_WaitsToo()
         {
-            var slowId = NewId();
+            var times = new List<DateTimeOffset>();
             var release = new TaskCompletionSource();
-            var client = new HttpClient(new Handler(async (request, _) =>
+            var api = new ApiService(new HttpClient(new Handler(async (_, _) =>
             {
-                if (request.RequestUri!.AbsolutePath.Contains("/" + slowId + "/", StringComparison.Ordinal))
+                times.Add(DateTimeOffset.UtcNow);
+                var response = new HttpResponseMessage(times.Count == 1 ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK) { Content = new StringContent("{\"data\":{}}") };
+                if (times.Count == 1)
                 {
                     await release.Task;
+                    response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(3));
                 }
 
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"data\":[]}") };
-            }));
+                return response;
+            })), NullLogger.Instance);
 
-            var slow = JikanEpisodeImageLookup.GetImageUrlAsync(client, NullLogger.Instance, slowId, 1, CancellationToken.None);
-            Assert.Null(await JikanEpisodeImageLookup.GetImageUrlAsync(client, NullLogger.Instance, NewId(), 1, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.False(slow.IsCompleted);
+            // The first lookup holds the gate until it is released, so the second is in the queue when the 429 arrives.
+            var lookups = new[] { api.GetJikanAnimeAsync(NewId()), api.GetJikanAnimeAsync(NewId()) };
             release.SetResult();
-            Assert.Null(await slow);
+            var answers = await Task.WhenAll(lookups);
+
+            Assert.All(answers, Assert.NotNull);
+            Assert.Equal(3, times.Count);
+            Assert.True(times[1] - times[0] >= TimeSpan.FromSeconds(3));
+        }
+
+        [Fact]
+        public void MalPeople_AreTheJapaneseCast_WrittenLikeAniLists()
+        {
+            const string json = """
+                {"data":[
+                  {"character":{"name":"Makise, Kurisu"},"voice_actors":[
+                    {"language":"Japanese","person":{"name":"Imai, Asami","images":{"jpg":{"image_url":"https://cdn.myanimelist.net/a.jpg"}}}},
+                    {"language":"English","person":{"name":"Rial, Trina"}}]},
+                  {"character":{"name":"Fern"},"role":"Main","favorites":null,"voice_actors":[{"language":"Japanese","person":{"name":"Nobody"}}]},
+                  {"character":{"name":"Extra"},"voice_actors":[]}]}
+                """;
+            var people = ApiService.ParseJikanPeople(System.Text.Json.JsonSerializer.Deserialize<JikanCharactersResponse>(json)!.Data);
+
+            Assert.Equal(new[] { "Nobody as Voice - Fern", "Asami Imai as Voice - Kurisu Makise" }, people.Select(p => $"{p.Name} as {p.Role}").ToArray());
+            Assert.Equal("https://cdn.myanimelist.net/a.jpg", people[1].ImageUrl);
         }
 
         [Fact]
@@ -158,22 +186,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
             var answer = System.Text.Json.JsonSerializer.Deserialize<FanartTvResponse>("{\"hdtvlogo\":null}");
 
             Assert.Empty(answer!.HdTvLogos);
-        }
-
-        [Fact]
-        public void JikanPage_KeepsOnlyLabelledEpisodesWithAnAllowedImage()
-        {
-            const string json = """
-                {"pagination":{"has_next_page":true},"data":[
-                  {"mal_id":900,"episode":"Episode 2","images":{"jpg":{"image_url":"https://cdn.myanimelist.net/2.jpg"}}},
-                  {"mal_id":3,"episode":"Special","images":{"jpg":{"image_url":"https://cdn.myanimelist.net/3.jpg"}}},
-                  {"mal_id":4,"episode":"Episode 4","images":{"jpg":{"image_url":"https://example.com/4.jpg"}}},
-                  {"mal_id":5,"episode":"Episode 5","images":{"jpg":{"image_url":null}}}]}
-                """;
-            var images = new Dictionary<int, string>();
-
-            Assert.True(JikanEpisodeImageLookup.ReadPage(json, images));
-            Assert.Equal(new[] { 2 }, images.Keys.ToArray());
         }
 
         [Fact]
