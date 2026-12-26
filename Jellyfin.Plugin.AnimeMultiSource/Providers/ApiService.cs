@@ -1996,7 +1996,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // a request after JikanRequestTimeout, and after a few failures in a row stop calling it for
         // a while: everything it supplies has an AniList fallback.
         private static readonly TimeSpan JikanRequestTimeout = TimeSpan.FromSeconds(15);
-        // A longer wait asked by the API is not worth holding a refresh for: lookups are skipped until it has passed.
+        // How long one lookup may take before its last request starts, the queue and the waits the API asks for included.
+        // Longer is not worth holding a refresh for: the lookup is skipped, which is no failure of the API.
         private static readonly TimeSpan JikanMaxWait = TimeSpan.FromSeconds(30);
         private const int JikanFailuresBeforePause = 3;
         private static readonly TimeSpan JikanPauseDuration = TimeSpan.FromMinutes(10);
@@ -2060,11 +2061,19 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         private async Task<HttpResponseMessage?> SendJikanRequestAsync(string url, string context, CancellationToken cancellationToken = default)
         {
-            for (var attempt = 1; attempt <= 3; attempt++)
+            const int MaxAttempts = 3;
+            var deadline = DateTimeOffset.UtcNow + JikanMaxWait;
+            for (var attempt = 1; attempt <= MaxAttempts; attempt++)
             {
                 // One request at a time for all providers, as Tenrai asks: whoever waits here sees the pause or the
                 // wait that the request before it caused, and a cancelled lookup leaves the queue without a trace.
-                await JikanGate.WaitAsync(cancellationToken);
+                var queueTime = deadline - DateTimeOffset.UtcNow;
+                if (!await JikanGate.WaitAsync(queueTime > TimeSpan.Zero ? queueTime : TimeSpan.Zero, cancellationToken))
+                {
+                    _logger.LogInformation("Skipping MAL request for {Context}: too many requests are waiting", context);
+                    return null;
+                }
+
                 try
                 {
                     if (IsJikanPaused)
@@ -2074,9 +2083,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     }
 
                     var wait = _nextJikanRequest - DateTimeOffset.UtcNow;
-                    if (wait > JikanMaxWait)
+                    if (wait > TimeSpan.Zero && DateTimeOffset.UtcNow + wait > deadline)
                     {
-                        _logger.LogDebug("Skipping MAL request for {Context}: asked to wait {Seconds:F0} s", context, wait.TotalSeconds);
+                        _logger.LogInformation("Skipping MAL request for {Context}: the next one may only start in {Seconds:F0} s", context, wait.TotalSeconds);
                         return null;
                     }
 
@@ -2118,6 +2127,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                         {
                             _logger.LogWarning("MAL rate limited for {Context}; no request for {Seconds:F0} s (attempt {Attempt})", context, backoff.TotalSeconds, attempt);
                             response.Dispose();
+                            if (attempt == MaxAttempts)
+                            {
+                                // Before the gate opens, so that the next in the queue sees the pause this may cause.
+                                RecordJikanResult(false, context, "still rate limited after retries", _logger);
+                                return null;
+                            }
+
                             continue;
                         }
                     }
@@ -2139,7 +2155,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 }
             }
 
-            RecordJikanResult(false, context, "still rate limited after retries", _logger);
             return null;
         }
 

@@ -3,7 +3,7 @@
 ## 1.3.3.0 - 2026-12-26
 - MyAnimeList data (ratings, descriptions, genres, studios, people, search) works again: it now comes from Tenrai (tenrai.org), a free unofficial API that needs no key. The previous source, Jikan, closed its public API on 1 October 2026, which also made refreshes slow. Your settings are kept; the settings page now says "MyAnimeList" instead of "Jikan".
 - Tenrai's request limits are respected: when it asks to wait, every later request waits, and refusals are not retried but pause it after three in a row.
-- When AniList has fewer than five people for a title, those added from MyAnimeList are the Japanese voice actors of the 50 main characters only, with their picture and the given name first as on AniList. Before, every dub's cast was added, without pictures.
+- When AniList has fewer than five people for a title, those added from MyAnimeList are the Japanese voice actors only, of up to 50 characters (main roles first, then the most liked on MyAnimeList), with their picture and the given name first as on AniList. Before, every dub's cast was added, without pictures.
 - Episode stills no longer look at MyAnimeList: its thumbnails were very small and were never accepted. The order is TVDB, Kitsu, TMDB, and the separate "Jikan Episode Images" provider is gone.
 - Specials (season 0) that still show the people or ids of a single special after the update to 1.3.2.0: Jellyfin keeps those also with "Replace all metadata", so remove them with "Edit metadata" on the season.
 
