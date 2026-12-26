@@ -188,6 +188,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     {
         [JsonPropertyName("character")]
         public JikanCharacterInfo? Character { get; set; }
+
+        [JsonPropertyName("role")]
+        public string? Role { get; set; }
+
+        [JsonPropertyName("favorites")]
+        public int? Favorites { get; set; }
         
         [JsonPropertyName("voice_actors")]
         public List<JikanVoiceActor>? VoiceActors { get; set; }

@@ -136,6 +136,29 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
 
         [Fact]
+        public async Task Mal_ARequestAlreadyQueued_WaitsToo()
+        {
+            var times = new List<DateTimeOffset>();
+            var api = new ApiService(new HttpClient(new Handler((_, _) =>
+            {
+                times.Add(DateTimeOffset.UtcNow);
+                var response = new HttpResponseMessage(times.Count == 1 ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK) { Content = new StringContent("{\"data\":{}}") };
+                if (times.Count == 1)
+                {
+                    response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(3));
+                }
+
+                return Task.FromResult(response);
+            })), NullLogger.Instance);
+
+            var answers = await Task.WhenAll(api.GetJikanAnimeAsync(NewId()), api.GetJikanAnimeAsync(NewId()));
+
+            Assert.All(answers, Assert.NotNull);
+            Assert.Equal(3, times.Count);
+            Assert.True(times[1] - times[0] >= TimeSpan.FromSeconds(3));
+        }
+
+        [Fact]
         public void MalPeople_AreTheJapaneseCast_WrittenLikeAniLists()
         {
             const string json = """
@@ -143,13 +166,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
                   {"character":{"name":"Makise, Kurisu"},"voice_actors":[
                     {"language":"Japanese","person":{"name":"Imai, Asami","images":{"jpg":{"image_url":"https://cdn.myanimelist.net/a.jpg"}}}},
                     {"language":"English","person":{"name":"Rial, Trina"}}]},
-                  {"character":{"name":"Fern"},"voice_actors":[{"language":"Japanese","person":{"name":"Nobody"}}]},
+                  {"character":{"name":"Fern"},"role":"Main","favorites":null,"voice_actors":[{"language":"Japanese","person":{"name":"Nobody"}}]},
                   {"character":{"name":"Extra"},"voice_actors":[]}]}
                 """;
             var people = ApiService.ParseJikanPeople(System.Text.Json.JsonSerializer.Deserialize<JikanCharactersResponse>(json)!.Data);
 
-            Assert.Equal(new[] { "Asami Imai as Voice - Kurisu Makise", "Nobody as Voice - Fern" }, people.Select(p => $"{p.Name} as {p.Role}").ToArray());
-            Assert.Equal("https://cdn.myanimelist.net/a.jpg", people[0].ImageUrl);
+            Assert.Equal(new[] { "Nobody as Voice - Fern", "Asami Imai as Voice - Kurisu Makise" }, people.Select(p => $"{p.Name} as {p.Role}").ToArray());
+            Assert.Equal("https://cdn.myanimelist.net/a.jpg", people[1].ImageUrl);
         }
 
         [Fact]

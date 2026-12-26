@@ -70,8 +70,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             WriteIndented = false,
             Converters = { new JsonStringEnumConverter() }
         };
-        private static readonly object JikanRateLock = new();
-        private static DateTimeOffset _lastJikanRequest = DateTimeOffset.MinValue;
+        private static readonly SemaphoreSlim JikanGate = new(1, 1);
+        // Read and written only while holding JikanGate.
+        private static DateTimeOffset _nextJikanRequest = DateTimeOffset.MinValue;
         // Tenrai allows 4 requests a second and 120 a minute per address, whichever program sends them.
         private const int JikanMinSpacingMs = 1000;
         private static readonly TimeSpan ExternalRequestTimeout = TimeSpan.FromSeconds(15);
@@ -1315,9 +1316,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         /// </summary>
         internal static List<PersonInfo> ParseJikanPeople(List<JikanCharacter>? characters)
         {
-            // As many characters as the AniList query asks for.
+            // As many characters as the AniList query asks for: One Piece has 1,200. MAL's list is not sorted by importance.
             return (characters ?? new List<JikanCharacter>())
                 .Where(character => character?.Character != null)
+                .OrderBy(character => string.Equals(character.Role, "Main", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenByDescending(character => character.Favorites ?? 0)
                 .Take(50)
                 .SelectMany(character => (character.VoiceActors ?? new List<JikanVoiceActor>())
                     .Where(va => string.Equals(va?.Language, "Japanese", StringComparison.OrdinalIgnoreCase)
@@ -1988,39 +1991,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return delay > MaxRetryAfterDelay ? MaxRetryAfterDelay : delay;
         }
 
-        // Static, so every provider shares one spacing, pause state and timeout.
-        private static async Task EnforceJikanRateLimitAsync(CancellationToken cancellationToken = default)
-        {
-            int waitMs;
-            lock (JikanRateLock)
-            {
-                var now = DateTimeOffset.UtcNow;
-                var sinceLast = now - _lastJikanRequest;
-                waitMs = Math.Max(0, JikanMinSpacingMs - (int)sinceLast.TotalMilliseconds);
-                _lastJikanRequest = now.AddMilliseconds(waitMs);
-            }
-
-            if (waitMs > 0)
-            {
-                await Task.Delay(waitMs, cancellationToken);
-            }
-        }
-
-        // The next request of any provider waits this long, the one that was refused included.
-        private static void PostponeJikanRequests(TimeSpan delay)
-        {
-            lock (JikanRateLock)
-            {
-                var last = DateTimeOffset.UtcNow + delay - TimeSpan.FromMilliseconds(JikanMinSpacingMs);
-                _lastJikanRequest = last > _lastJikanRequest ? last : _lastJikanRequest;
-            }
-        }
-
         // The MAL API can have outages where requests hang until HttpClient's 100 s default timeout,
         // and a single series refresh makes several calls - minutes of waiting per item. Give up on
         // a request after JikanRequestTimeout, and after a few failures in a row stop calling it for
         // a while: everything it supplies has an AniList fallback.
         private static readonly TimeSpan JikanRequestTimeout = TimeSpan.FromSeconds(15);
+        // A longer wait asked by the API is not worth holding a refresh for: lookups are skipped until it has passed.
+        private static readonly TimeSpan JikanMaxWait = TimeSpan.FromSeconds(30);
         private const int JikanFailuresBeforePause = 3;
         private static readonly TimeSpan JikanPauseDuration = TimeSpan.FromMinutes(10);
         private static readonly object JikanHealthLock = new();
@@ -2085,58 +2062,81 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         {
             for (var attempt = 1; attempt <= 3; attempt++)
             {
-                if (IsJikanPaused)
-                {
-                    _logger.LogDebug("Skipping MAL request for {Context}: MAL is paused after repeated failures", context);
-                    return null;
-                }
-
-                await EnforceJikanRateLimitAsync(cancellationToken);
-                HttpResponseMessage response;
+                // One request at a time for all providers, as Tenrai asks: whoever waits here sees the pause or the
+                // wait that the request before it caused, and a cancelled lookup leaves the queue without a trace.
+                await JikanGate.WaitAsync(cancellationToken);
                 try
                 {
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    timeout.CancelAfter(JikanRequestTimeout);
-                    response = await _httpClient.GetAsync(url, timeout.Token);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ex is TaskCanceledException or HttpRequestException)
-                {
-                    RecordJikanResult(false, context, ex is TaskCanceledException ? $"no response within {JikanRequestTimeout.TotalSeconds:F0} s" : ex.Message, _logger);
-                    return null;
-                }
+                    if (IsJikanPaused)
+                    {
+                        _logger.LogDebug("Skipping MAL request for {Context}: MAL is paused after repeated failures", context);
+                        return null;
+                    }
 
-                if (response.IsSuccessStatusCode)
-                {
-                    RecordJikanResult(true, context, string.Empty, _logger);
+                    var wait = _nextJikanRequest - DateTimeOffset.UtcNow;
+                    if (wait > JikanMaxWait)
+                    {
+                        _logger.LogDebug("Skipping MAL request for {Context}: asked to wait {Seconds:F0} s", context, wait.TotalSeconds);
+                        return null;
+                    }
+
+                    if (wait > TimeSpan.Zero)
+                    {
+                        await Task.Delay(wait, cancellationToken);
+                    }
+
+                    _nextJikanRequest = DateTimeOffset.UtcNow.AddMilliseconds(JikanMinSpacingMs);
+                    HttpResponseMessage response;
+                    try
+                    {
+                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        timeout.CancelAfter(JikanRequestTimeout);
+                        response = await _httpClient.GetAsync(url, timeout.Token);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (ex is TaskCanceledException or HttpRequestException)
+                    {
+                        RecordJikanResult(false, context, ex is TaskCanceledException ? $"no response within {JikanRequestTimeout.TotalSeconds:F0} s" : ex.Message, _logger);
+                        return null;
+                    }
+
+                    if (response.IsSuccessStatusCode)
+                    {
+                        RecordJikanResult(true, context, string.Empty, _logger);
+                        return response;
+                    }
+
+                    var limited = response.StatusCode == HttpStatusCode.TooManyRequests;
+                    if (limited || (response.StatusCode == HttpStatusCode.ServiceUnavailable && response.Headers.RetryAfter != null))
+                    {
+                        var backoff = AddJitter(GetRetryAfterDelay(response, TimeSpan.FromSeconds(5 * attempt)));
+                        _nextJikanRequest = DateTimeOffset.UtcNow + backoff;
+                        if (limited)
+                        {
+                            _logger.LogWarning("MAL rate limited for {Context}; no request for {Seconds:F0} s (attempt {Attempt})", context, backoff.TotalSeconds, attempt);
+                            response.Dispose();
+                            continue;
+                        }
+                    }
+
+                    // 5xx means the API or MAL behind it is down: retrying at once won't help. A 403 is Tenrai's answer
+                    // to an address it blocked, for up to a day: asking on would only prolong it.
+                    if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.Forbidden)
+                    {
+                        RecordJikanResult(false, context, $"HTTP {(int)response.StatusCode}", _logger);
+                        response.Dispose();
+                        return null;
+                    }
+
                     return response;
                 }
-
-                // 5xx (including 503) means the API or MAL behind it is down: waiting won't help. A 403 is Tenrai's
-                // answer to an address it blocked, for up to a day: asking on would only prolong it.
-                if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.Forbidden)
+                finally
                 {
-                    RecordJikanResult(false, context, $"HTTP {(int)response.StatusCode}", _logger);
-                    response.Dispose();
-                    return null;
+                    JikanGate.Release();
                 }
-
-                if (response.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    var retryAfter = GetRetryAfterDelay(response, TimeSpan.FromSeconds(5 * attempt));
-                    // The limits count per minute, so a full minute is the longest wait worth honouring; coming back
-                    // earlier than asked only adds refused requests, and many of them get the address blocked.
-                    var backoff = AddJitter(retryAfter > TimeSpan.FromSeconds(60) ? TimeSpan.FromSeconds(60) : retryAfter);
-                    _logger.LogWarning("MAL rate limited for {Context}; backing off {DelayMs} ms before retry {Attempt}", context, backoff.TotalMilliseconds, attempt);
-                    response.Dispose();
-                    PostponeJikanRequests(backoff);
-                    continue;
-                }
-
-                return response;
             }
 
             RecordJikanResult(false, context, "still rate limited after retries", _logger);

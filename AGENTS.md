@@ -113,7 +113,7 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
 - Respect existing rate limits and backoff:
   - AniList: ~30 req/min.
   - AniDB: serialized requests, daily soft cap, slow mode, ban detection.
-  - Tenrai (MAL): 1 s spacing (its limit is 4/s and 120/min per address), `Retry-After` honoured by every later request, 15-second timeout, 10-minute pause (doubling to 120) after repeated failures. A 403 counts as a failure: it means the address was blocked for up to a day, which many 429 answers cause.
+  - Tenrai (MAL): one request at a time (`JikanGate`), 1 s apart (its limit is 4/s and 120/min per address); `Retry-After` of a 429 or 503 holds back every later request, and lookups are skipped while more than 30 s are left; 15-second timeout, 10-minute pause (doubling to 120) after repeated failures. A 403 counts as a failure: it means the address was blocked for up to a day, which many 429 answers cause.
   - TMDB: conservative spacing and HTTP 429 retries.
 - Only return image URLs that pass `ImageUrlValidator`; do not add arbitrary remote image hosts. Download images only through `ImageHttpClient`, which checks each redirect too.
 - Preserve TVDB continuation-host validation and incomplete-list handling.
