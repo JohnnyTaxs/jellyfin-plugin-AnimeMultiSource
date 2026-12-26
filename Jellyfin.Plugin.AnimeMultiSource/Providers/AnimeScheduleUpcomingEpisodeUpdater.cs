@@ -198,14 +198,15 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return false;
             }
 
-            var season = knownSeason;
-            var offset = 0;
-            if (season == null)
+            // Also for a known season: one this updater created for a second cour carries that cour's AniList id.
+            var placed = await GetFribbPlacementAsync(series, aniListId, cancellationToken);
+            var season = knownSeason
+                ?? await GetOrCreateSeasonAsync(series, ChooseSeasonNumber(route, placed?.TvdbSeason, previousSeason), aniListId);
+            var shift = 0;
+            if (placed?.TvdbEpisodeOffset > 0 && placed.TvdbSeason == season.IndexNumber && aniListId <= int.MaxValue)
             {
-                var placed = await GetFribbPlacementAsync(series, aniListId, cancellationToken);
-                var seasonNumber = ChooseSeasonNumber(route, placed?.TvdbSeason, previousSeason);
-                offset = placed?.TvdbSeason == seasonNumber ? placed.TvdbEpisodeOffset : 0;
-                season = await GetOrCreateSeasonAsync(series, seasonNumber, aniListId);
+                var detail = await new ApiService(Http, _logger).GetAniListSeasonDetailAsync((int)aniListId, cancellationToken: cancellationToken);
+                shift = ChooseEpisodeShift(entries.Select(e => e.EpisodeNumber!.Value).ToArray(), placed.TvdbEpisodeOffset, detail?.Episodes);
             }
 
             var now = DateTime.UtcNow;
@@ -216,7 +217,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     continue;
                 }
 
-                await ApplyEpisodeAsync(season, ToSeasonEpisode(entry.EpisodeNumber.Value, offset), entry.EpisodeDate.Value.UtcDateTime);
+                await ApplyEpisodeAsync(season, entry.EpisodeNumber.Value + shift, entry.EpisodeDate.Value.UtcDateTime);
             }
 
             return true;
@@ -260,10 +261,20 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         }
 
         /// <summary>
-        /// Pure: the episode's number in its season. The second cour of a season starts again from 1 on AnimeSchedule; a
-        /// number above the offset already counts from the start of the season.
+        /// Pure: what to add to a cour's episode numbers to get those of its season, when the cour starts after
+        /// <paramref name="offset"/> episodes. One rule for the whole timetable, so that two episodes never get the same number:
+        /// the numbers already count from the start of the season only when all are above the offset and one is more than the
+        /// cour has episodes.
         /// </summary>
-        internal static int ToSeasonEpisode(int episodeNumber, int offset) => episodeNumber <= offset ? episodeNumber + offset : episodeNumber;
+        internal static int ChooseEpisodeShift(IReadOnlyCollection<int> numbers, int offset, int? courEpisodes)
+        {
+            if (offset <= 0 || numbers.Count == 0)
+            {
+                return 0;
+            }
+
+            return numbers.Min() > offset && (courEpisodes == null || numbers.Max() > courEpisodes) ? 0 : offset;
+        }
 
         // Fribb's row of the entry, when it files the entry under this series: its TVDB season and episode offset.
         private async Task<AnimeMapping?> GetFribbPlacementAsync(Series series, long aniListId, CancellationToken cancellationToken)

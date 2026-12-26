@@ -403,17 +403,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             if (fromPlexMatch != null && (stored == null || OverridesStored(plexMatch!, fromPlexMatch, _animeListMapper.GetMappingByAniListId(stored.Value))))
             {
                 var rootId = await GetRootFromMappingAsync(fromPlexMatch, seriesTvdbId, cancellationToken);
-                if (rootId.HasValue)
-                {
-                    _logger.LogInformation("Resolved AniList ID {AniListId} for series '{Title}' via .plexmatch", rootId, plexMatch!.Title);
-                    return rootId;
-                }
+                _logger.LogInformation("Resolved AniList ID {AniListId} for series '{Title}' via .plexmatch", rootId, plexMatch!.Title);
 
-                if (plexMatch!.AniListId.HasValue || plexMatch.MalId.HasValue)
-                {
-                    // AniList gave no answer for the entry the file names: better no data this time than another entry's.
-                    return null;
-                }
+                // Null when AniList gave no answer for the entry: better no data this time than another entry's.
+                return rootId;
             }
 
             // 2) The series' AniList id.
@@ -517,7 +510,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // Only the series' own TVDB id, .plexmatch's first: a season's Tvdb id is the TVDB id of that season.
         private long? GetSeriesTvdbId(SeasonInfo info, PlexMatchData? plexMatch, AnimeMapping? fromPlexMatch)
         {
-            if (!string.IsNullOrWhiteSpace(plexMatch?.TvdbId)
+            // The same choice as the series provider's: a file without a tvdbid still names a series through its entry.
+            if (plexMatch != null
                 && long.TryParse(AnimeListMapper.ChooseSeriesIds(plexMatch, fromPlexMatch).Tvdb, NumberStyles.None, CultureInfo.InvariantCulture, out var plexMatchId))
             {
                 return plexMatchId;

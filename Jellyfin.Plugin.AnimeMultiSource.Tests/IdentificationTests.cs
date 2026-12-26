@@ -102,6 +102,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
 
         [Theory]
         [InlineData("tmdbid: 6000\ntvdbid: 1000\nimdbid: tt1000", "2000", "tt2000")] // tmdbid names another show
+        [InlineData("tmdbid: 6000\nimdbid: tt1000", "2000", "tt2000")]
+        [InlineData("tmdbid: 6000", "2000", "tt2000")]
         [InlineData("tmdbid: 5000\ntvdbid: 1000", "1000", "tt1000")]
         [InlineData("tmdbid: 999999\ntvdbid: 1000", "1000", "tt1000")]
         [InlineData("anilistid: 20\ntvdbid: 1000\nimdbid: tt1000", "1000", "tt1000")] // the files' numbering stays theirs
@@ -126,13 +128,17 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
 
         [Theory]
-        [InlineData(1, 0, 1)]
-        [InlineData(1, 12, 13)]
-        [InlineData(12, 12, 24)]
-        [InlineData(13, 12, 13)]
-        public void UpcomingEpisodeOfASecondCour(int number, int offset, int expected)
+        [InlineData(new[] { 1, 2 }, 0, 12, 0)]
+        [InlineData(new[] { 1, 2 }, 12, 12, 12)]
+        [InlineData(new[] { 12, 13 }, 12, 13, 12)]
+        [InlineData(new[] { 13 }, 12, 13, 12)] // the last of a second cour of 13
+        [InlineData(new[] { 13, 14 }, 12, 13, 0)]
+        [InlineData(new[] { 13 }, 12, 12, 0)]
+        [InlineData(new[] { 13 }, 12, null, 0)]
+        [InlineData(new[] { 3 }, 12, null, 12)]
+        public void UpcomingEpisodesOfASecondCour(int[] numbers, int offset, int? courEpisodes, int expected)
         {
-            Assert.Equal(expected, AnimeScheduleUpcomingEpisodeUpdater.ToSeasonEpisode(number, offset));
+            Assert.Equal(expected, AnimeScheduleUpcomingEpisodeUpdater.ChooseEpisodeShift(numbers, offset, courEpisodes));
         }
 
         [Fact]
