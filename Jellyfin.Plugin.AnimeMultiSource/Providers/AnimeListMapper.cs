@@ -431,6 +431,24 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 data.TmdbId);
         }
 
+        /// <summary>
+        /// Pure: the series' TVDB and IMDb ids for a .plexmatch file and the entry it names. The file's own, except when its
+        /// tmdbid chose an entry of another show than they name: then the entry's. An anilistid/malid leaves them alone: it may
+        /// pick a spin-off that the files' numbering keeps under its parent's TVDB series.
+        /// </summary>
+        internal static (string? Tvdb, string? Imdb) ChooseSeriesIds(PlexMatchData data, AnimeMapping? mapping)
+        {
+            var mappedTvdb = mapping?.TvdbId?.ToString(CultureInfo.InvariantCulture);
+            var mappedImdb = mapping?.imdb_id is { Length: 1 } imdb ? imdb[0] : null;
+            var tvdb = string.IsNullOrWhiteSpace(data.TvdbId) ? null : data.TvdbId;
+            var overruled = tvdb != null && mappedTvdb != null && tvdb != mappedTvdb
+                && data.AniListId == null && data.MalId == null
+                && data.TmdbId is long tmdb && mapping!.TmdbSeriesIds.Contains(tmdb);
+            return overruled
+                ? (mappedTvdb, mappedImdb)
+                : (tvdb ?? mappedTvdb, string.IsNullOrWhiteSpace(data.ImdbId) ? mappedImdb : data.ImdbId);
+        }
+
         /// <summary>Pure: the entry of a tmdbid, unless the TVDB/IMDb entry is of the same show: then that one is as good.</summary>
         internal static AnimeMapping? ChooseByTmdb(AnimeMapping? byTmdb, AnimeMapping? byTvdbOrImdb, long? tmdbId)
         {

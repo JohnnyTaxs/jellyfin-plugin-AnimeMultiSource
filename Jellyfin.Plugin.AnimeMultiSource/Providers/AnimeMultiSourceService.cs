@@ -748,6 +748,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 }
             }
 
+            var seriesIds = AnimeListMapper.ChooseSeriesIds(plexMatchData, mapping);
             var metadata = new AnimeMetadata
             {
                 // Basic info from .plexmatch
@@ -756,8 +757,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 // Provider IDs from .plexmatch; when it carries only an anilistid/malid (or there is no .plexmatch at all),
                 // the mapping's ids fill the gap - the season and episode providers need the series' TVDB id.
-                TvdbId = !string.IsNullOrEmpty(plexMatchData.TvdbId) ? plexMatchData.TvdbId : mapping.TvdbId?.ToString(),
-                ImdbId = !string.IsNullOrEmpty(plexMatchData.ImdbId) ? plexMatchData.ImdbId : (mapping.imdb_id?.Length == 1 ? mapping.imdb_id[0] : null),
+                TvdbId = seriesIds.Tvdb,
+                ImdbId = seriesIds.Imdb,
 
                 // Provider IDs from mapping
                 AniDbId = mapping.anidb_id?.ToString(),

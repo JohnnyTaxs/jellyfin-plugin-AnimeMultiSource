@@ -100,6 +100,17 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
 
         [Fact]
+        public async Task ImageTimeout_IsAnAnswer_ButTheCallersCancellationIsNot()
+        {
+            using var client = new HttpClient(new FakeHandler(_ => throw new TaskCanceledException()));
+            const string url = "https://artworks.thetvdb.com/a.jpg";
+
+            using var response = await ImageHttpClient.GetAsync(client, url, null, CancellationToken.None);
+            Assert.Equal(HttpStatusCode.GatewayTimeout, response.StatusCode);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ImageHttpClient.GetAsync(client, url, null, new CancellationToken(true)));
+        }
+
+        [Fact]
         public void EpisodeText_FallsBackPerField()
         {
             Assert.Equal("English", TvdbEpisodeProvider.FirstText(string.Empty, " ", "English", "Base"));

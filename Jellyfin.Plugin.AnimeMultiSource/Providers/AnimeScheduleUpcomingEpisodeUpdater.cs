@@ -198,8 +198,15 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return false;
             }
 
-            var season = knownSeason
-                ?? await GetOrCreateSeasonAsync(series, ChooseSeasonNumber(route, await GetFribbSeasonAsync(series, aniListId, cancellationToken), previousSeason), aniListId);
+            var season = knownSeason;
+            var offset = 0;
+            if (season == null)
+            {
+                var placed = await GetFribbPlacementAsync(series, aniListId, cancellationToken);
+                var seasonNumber = ChooseSeasonNumber(route, placed?.TvdbSeason, previousSeason);
+                offset = placed?.TvdbSeason == seasonNumber ? placed.TvdbEpisodeOffset : 0;
+                season = await GetOrCreateSeasonAsync(series, seasonNumber, aniListId);
+            }
 
             var now = DateTime.UtcNow;
             foreach (var entry in entries)
@@ -209,7 +216,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     continue;
                 }
 
-                await ApplyEpisodeAsync(season, entry.EpisodeNumber.Value, entry.EpisodeDate.Value.UtcDateTime);
+                await ApplyEpisodeAsync(season, ToSeasonEpisode(entry.EpisodeNumber.Value, offset), entry.EpisodeDate.Value.UtcDateTime);
             }
 
             return true;
@@ -252,8 +259,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return previousSeason is int previous ? (isPart ? previous : previous + 1) : 1;
         }
 
-        // The TVDB season Fribb gives the entry, when it files the entry under this series.
-        private async Task<int?> GetFribbSeasonAsync(Series series, long aniListId, CancellationToken cancellationToken)
+        /// <summary>
+        /// Pure: the episode's number in its season. The second cour of a season starts again from 1 on AnimeSchedule; a
+        /// number above the offset already counts from the start of the season.
+        /// </summary>
+        internal static int ToSeasonEpisode(int episodeNumber, int offset) => episodeNumber <= offset ? episodeNumber + offset : episodeNumber;
+
+        // Fribb's row of the entry, when it files the entry under this series: its TVDB season and episode offset.
+        private async Task<AnimeMapping?> GetFribbPlacementAsync(Series series, long aniListId, CancellationToken cancellationToken)
         {
             var mapper = new AnimeListMapper(Http, _logger);
             try
@@ -266,7 +279,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             var mapping = mapper.GetMappingByAniListId(aniListId);
-            return mapping?.TvdbId?.ToString(CultureInfo.InvariantCulture) == series.GetProviderId(MetadataProvider.Tvdb) ? mapping?.TvdbSeason : null;
+            return mapping?.TvdbId is long tvdbId && tvdbId.ToString(CultureInfo.InvariantCulture) == series.GetProviderId(MetadataProvider.Tvdb) ? mapping : null;
         }
 
         // Combined = prefer the dub timetable entry per episode number; fall back to sub only

@@ -88,8 +88,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             // .plexmatch is read first: a corrected one must win over the ids an earlier refresh stored on the series.
             var plexMatch = await ReadPlexMatchAsync(info, cancellationToken);
-            var seriesTvdbId = GetSeriesTvdbId(info, plexMatch);
-            var baseAniListId = await ResolveRootAniListIdAsync(info, plexMatch, seriesTvdbId, cancellationToken);
+            await LoadMappingsAsync(cancellationToken);
+            var fromPlexMatch = plexMatch == null ? null : _animeListMapper.FindByPlexMatch(plexMatch);
+            var seriesTvdbId = GetSeriesTvdbId(info, plexMatch, fromPlexMatch);
+            var baseAniListId = await ResolveRootAniListIdAsync(info, plexMatch, fromPlexMatch, seriesTvdbId, cancellationToken);
             var seasonNumber = resolvedSeasonNumber.Value;
             if (!baseAniListId.HasValue)
             {
@@ -392,15 +394,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
         }
 
-        private async Task<int?> ResolveRootAniListIdAsync(SeasonInfo info, PlexMatchData? plexMatch, long? seriesTvdbId, CancellationToken cancellationToken)
+        private async Task<int?> ResolveRootAniListIdAsync(SeasonInfo info, PlexMatchData? plexMatch, AnimeMapping? fromPlexMatch, long? seriesTvdbId, CancellationToken cancellationToken)
         {
-            await LoadMappingsAsync(cancellationToken);
-
             // 1) .plexmatch, when it names the entry itself or a series other than the stored one. A plain TVDB/IMDb id of the
             // same series says less than the AniList id the series provider chose from it.
             // Never the season's own AniList id: it may be a wrong one from an earlier refresh.
             var stored = GetAniListIdFromInfo(info);
-            var fromPlexMatch = plexMatch == null ? null : _animeListMapper.FindByPlexMatch(plexMatch);
             if (fromPlexMatch != null && (stored == null || OverridesStored(plexMatch!, fromPlexMatch, _animeListMapper.GetMappingByAniListId(stored.Value))))
             {
                 var rootId = await GetRootFromMappingAsync(fromPlexMatch, seriesTvdbId, cancellationToken);
@@ -408,6 +407,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 {
                     _logger.LogInformation("Resolved AniList ID {AniListId} for series '{Title}' via .plexmatch", rootId, plexMatch!.Title);
                     return rootId;
+                }
+
+                if (plexMatch!.AniListId.HasValue || plexMatch.MalId.HasValue)
+                {
+                    // AniList gave no answer for the entry the file names: better no data this time than another entry's.
+                    return null;
                 }
             }
 
@@ -425,7 +430,15 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         /// <summary>Pure: whether a .plexmatch entry replaces the AniList entry stored on the series.</summary>
         internal static bool OverridesStored(PlexMatchData plexMatch, AnimeMapping fromPlexMatch, AnimeMapping? stored)
         {
-            return plexMatch.AniListId.HasValue || plexMatch.MalId.HasValue || AnimeListMapper.AreInDifferentSeries(stored, fromPlexMatch);
+            if (plexMatch.AniListId.HasValue || plexMatch.MalId.HasValue || AnimeListMapper.AreInDifferentSeries(stored, fromPlexMatch))
+            {
+                return true;
+            }
+
+            // A tmdbid also wins over a stored entry that Fribb does not place in the same show.
+            return plexMatch.TmdbId is long tmdb && fromPlexMatch.TmdbSeriesIds.Contains(tmdb)
+                && stored?.TmdbSeriesIds.Contains(tmdb) != true
+                && (stored?.TvdbId == null || stored.TvdbId != fromPlexMatch.TvdbId);
         }
 
         private async Task LoadMappingsAsync(CancellationToken cancellationToken)
@@ -502,11 +515,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         }
 
         // Only the series' own TVDB id, .plexmatch's first: a season's Tvdb id is the TVDB id of that season.
-        private long? GetSeriesTvdbId(SeasonInfo info, PlexMatchData? plexMatch)
+        private long? GetSeriesTvdbId(SeasonInfo info, PlexMatchData? plexMatch, AnimeMapping? fromPlexMatch)
         {
-            if (long.TryParse(plexMatch?.TvdbId, NumberStyles.None, CultureInfo.InvariantCulture, out var fromPlexMatch))
+            if (!string.IsNullOrWhiteSpace(plexMatch?.TvdbId)
+                && long.TryParse(AnimeListMapper.ChooseSeriesIds(plexMatch, fromPlexMatch).Tvdb, NumberStyles.None, CultureInfo.InvariantCulture, out var plexMatchId))
             {
-                return fromPlexMatch;
+                return plexMatchId;
             }
 
             return info.SeriesProviderIds != null

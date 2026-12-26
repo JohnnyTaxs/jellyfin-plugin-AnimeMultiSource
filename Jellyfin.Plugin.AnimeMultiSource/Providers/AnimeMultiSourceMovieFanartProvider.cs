@@ -24,14 +24,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     {
         private readonly ILogger<AnimeMultiSourceMovieFanartProvider> _logger;
         private readonly HttpClient _httpClient;
-        private FanartClient _fanartClient;
-        private string _fanartApiKey;
-        private PluginConfiguration _config;
 
         public AnimeMultiSourceMovieFanartProvider(ILogger<AnimeMultiSourceMovieFanartProvider> logger)
         {
             _logger = logger;
-            _config = Plugin.GetConfigurationSafe(_logger);
 
             var handler = new HttpClientHandler
             {
@@ -41,8 +37,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var httpClient = new HttpClient(handler);
             httpClient.DefaultRequestHeaders.Add("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
             _httpClient = httpClient;
-            _fanartApiKey = _config.PersonalApiKey ?? string.Empty;
-            _fanartClient = new FanartClient(httpClient, logger, _fanartApiKey);
         }
 
         // Distinct from the series provider's name: Jellyfin looks image providers up by name.
@@ -65,21 +59,16 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         {
             var images = new List<RemoteImageInfo>();
 
-            // Read for each request, so that saved settings apply without a restart.
-            _config = Plugin.GetConfigurationSafe(_logger);
-            var apiKey = _config.PersonalApiKey ?? string.Empty;
-            if (!string.Equals(apiKey, _fanartApiKey, StringComparison.Ordinal))
-            {
-                _fanartApiKey = apiKey;
-                _fanartClient = new FanartClient(_httpClient, _logger, apiKey);
-            }
+            // Read for each request, so that saved settings apply without a restart; local, as requests run side by side.
+            var config = Plugin.GetConfigurationSafe(_logger);
+            var fanartClient = new FanartClient(_httpClient, _logger, config.PersonalApiKey ?? string.Empty);
 
-            if (ItemExclusion.IsExcluded(item, _config))
+            if (ItemExclusion.IsExcluded(item, config))
             {
                 return images;
             }
 
-            if (string.IsNullOrWhiteSpace(_config.PersonalApiKey))
+            if (string.IsNullOrWhiteSpace(config.PersonalApiKey))
             {
                 _logger.LogDebug("No Fanart.tv API key configured; skipping artwork for {Name}", item.Name);
                 return images;
@@ -110,7 +99,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 try
                 {
-                    fanart = await _fanartClient.GetMovieAsync(id, cancellationToken).ConfigureAwait(false);
+                    fanart = await fanartClient.GetMovieAsync(id, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
                 {
@@ -130,15 +119,16 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return images;
             }
 
-            images.AddRange(ToImageInfos(fanart.MoviePosters, ImageType.Primary));
-            images.AddRange(ToImageInfos(fanart.HdMovieLogos.Count > 0 ? fanart.HdMovieLogos : fanart.MovieLogos, ImageType.Logo));
-            images.AddRange(ToImageInfos(fanart.HdMovieClearArt.Count > 0 ? fanart.HdMovieClearArt : fanart.MovieArt, ImageType.Art));
-            images.AddRange(ToImageInfos(fanart.MovieBanners, ImageType.Banner));
-            images.AddRange(ToImageInfos(fanart.MovieThumbs, ImageType.Thumb));
-            images.AddRange(ToImageInfos(fanart.MovieDiscs, ImageType.Disc));
+            var wanted = ParseLanguages(config.FanartLanguages);
+            images.AddRange(ToImageInfos(fanart.MoviePosters, ImageType.Primary, wanted));
+            images.AddRange(ToImageInfos(fanart.HdMovieLogos.Count > 0 ? fanart.HdMovieLogos : fanart.MovieLogos, ImageType.Logo, wanted));
+            images.AddRange(ToImageInfos(fanart.HdMovieClearArt.Count > 0 ? fanart.HdMovieClearArt : fanart.MovieArt, ImageType.Art, wanted));
+            images.AddRange(ToImageInfos(fanart.MovieBanners, ImageType.Banner, wanted));
+            images.AddRange(ToImageInfos(fanart.MovieThumbs, ImageType.Thumb, wanted));
+            images.AddRange(ToImageInfos(fanart.MovieDiscs, ImageType.Disc, wanted));
 
-            var maxBackdrops = _config.FanartMaxBackdrops <= 0 ? int.MaxValue : _config.FanartMaxBackdrops;
-            images.AddRange(ToImageInfos(fanart.MovieBackgrounds, ImageType.Backdrop).Take(maxBackdrops));
+            var maxBackdrops = config.FanartMaxBackdrops <= 0 ? int.MaxValue : config.FanartMaxBackdrops;
+            images.AddRange(ToImageInfos(fanart.MovieBackgrounds, ImageType.Backdrop, wanted).Take(maxBackdrops));
 
             _logger.LogInformation("Fanart.tv returned {Count} images for {Name}", images.Count, item.Name);
             return images;
@@ -146,12 +136,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
         {
-            return _fanartClient.GetImageResponseAsync(url, cancellationToken);
+            return ImageHttpClient.GetAsync(url, cancellationToken);
         }
 
-        private IEnumerable<RemoteImageInfo> ToImageInfos(IEnumerable<FanartImage> source, ImageType type)
+        private IEnumerable<RemoteImageInfo> ToImageInfos(IEnumerable<FanartImage> source, ImageType type, IReadOnlyCollection<string> wanted)
         {
-            var wanted = ParseLanguages(_config.FanartLanguages);
             foreach (var image in source)
             {
                 if (!ImageUrlValidator.IsAllowed(image.Url))

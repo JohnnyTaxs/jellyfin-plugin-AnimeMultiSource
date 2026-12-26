@@ -255,9 +255,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             await LoadMappingAsync(name, cancellationToken).ConfigureAwait(false);
             var mapping = _animeListMapper.FindFilm(match.AniListId, match.MalId);
-            if (mapping == null)
+            if (mapping == null || IsTvType(mapping.type))
             {
-                return;
+                return; // a film is never a TV entry: do not add that show's other ids
             }
 
             match.AniListId ??= mapping.anilist_id;

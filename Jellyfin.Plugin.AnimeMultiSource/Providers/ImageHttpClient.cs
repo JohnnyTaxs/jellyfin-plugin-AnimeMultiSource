@@ -26,8 +26,21 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return GetAsync(Instance, url, new RangeHeaderValue(0, lastByte), cancellationToken);
         }
 
-        // Redirects are followed here, not by the handler: each address has to pass the same check as the first.
+        // A timeout of ours must not leave as a cancellation: Jellyfin would abort the item's whole refresh.
         internal static async Task<HttpResponseMessage> GetAsync(HttpClient client, string url, RangeHeaderValue? range, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await FollowAsync(client, url, range, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return new HttpResponseMessage(HttpStatusCode.GatewayTimeout);
+            }
+        }
+
+        // Redirects are followed here, not by the handler: each address has to pass the same check as the first.
+        private static async Task<HttpResponseMessage> FollowAsync(HttpClient client, string url, RangeHeaderValue? range, CancellationToken cancellationToken)
         {
             for (var redirects = 0; redirects <= MaxRedirects && ImageUrlValidator.IsAllowed(url); redirects++)
             {

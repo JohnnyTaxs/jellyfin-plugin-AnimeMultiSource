@@ -101,6 +101,66 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
 
         [Theory]
+        [InlineData("tmdbid: 6000\ntvdbid: 1000\nimdbid: tt1000", "2000", "tt2000")] // tmdbid names another show
+        [InlineData("tmdbid: 5000\ntvdbid: 1000", "1000", "tt1000")]
+        [InlineData("tmdbid: 999999\ntvdbid: 1000", "1000", "tt1000")]
+        [InlineData("anilistid: 20\ntvdbid: 1000\nimdbid: tt1000", "1000", "tt1000")] // the files' numbering stays theirs
+        [InlineData("anilistid: 20", "2000", "tt2000")]
+        [InlineData("tvdbid: 77", "77", null)]
+        public void SeriesIds_FollowTheTmdbId(string plexMatch, string? tvdb, string? imdb)
+        {
+            var data = new PlexMatchParser(NullLogger.Instance).ParsePlexMatch(plexMatch);
+
+            Assert.Equal((tvdb, imdb), AnimeListMapper.ChooseSeriesIds(data, _mapper.FindByPlexMatch(data)));
+        }
+
+        [Theory]
+        [InlineData(6000L, 987654321L, true)] // stored entry unknown to Fribb
+        [InlineData(6000L, 10L, true)]
+        [InlineData(5000L, 11L, false)]
+        public void PlexMatchTmdbId_WinsOverAStoredEntryOfAnotherShow(long tmdb, long stored, bool expected)
+        {
+            var data = new PlexMatchData { TmdbId = tmdb };
+
+            Assert.Equal(expected, AnimeSeasonProvider.OverridesStored(data, _mapper.FindByPlexMatch(data)!, _mapper.GetMappingByAniListId(stored)));
+        }
+
+        [Theory]
+        [InlineData(1, 0, 1)]
+        [InlineData(1, 12, 13)]
+        [InlineData(12, 12, 24)]
+        [InlineData(13, 12, 13)]
+        public void UpcomingEpisodeOfASecondCour(int number, int offset, int expected)
+        {
+            Assert.Equal(expected, AnimeScheduleUpcomingEpisodeUpdater.ToSeasonEpisode(number, offset));
+        }
+
+        [Fact]
+        public async Task TvdbAnswerWithoutAList_IsNotCached()
+        {
+            var id = Random.Shared.Next(1_000_000_000, int.MaxValue);
+            var requests = 0;
+            var tvdb = new TvdbApiClient(new HttpClient(new FakeHandler(request =>
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/login", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"data\":{\"token\":\"t\"}}") };
+                }
+
+                requests++;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(requests == 1 ? "{\"data\":{}}" : "{\"data\":{\"episodes\":[{\"id\":1}]}}")
+                };
+            })), NullLogger.Instance, "key");
+
+            Assert.Empty(await tvdb.GetEpisodesForSeriesAsync(id, CancellationToken.None));
+            Assert.Single(await tvdb.GetEpisodesForSeriesAsync(id, CancellationToken.None));
+            Assert.Single(await tvdb.GetEpisodesForSeriesAsync(id, CancellationToken.None));
+            Assert.Equal(2, requests);
+        }
+
+        [Theory]
         [InlineData(30L, null, 330L)]
         [InlineData(null, 130L, 330L)]
         [InlineData(40L, null, null)] // two films under one AniList entry

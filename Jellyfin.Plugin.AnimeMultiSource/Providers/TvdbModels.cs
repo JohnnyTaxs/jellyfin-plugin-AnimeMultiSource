@@ -25,7 +25,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     public class TvdbEpisodeListData
     {
         public TvdbSeriesSummary? Series { get; set; }
-        public List<TvdbEpisode> Episodes { get; set; } = new();
+        // Null when the answer has no list, which is not the same as an empty one.
+        public List<TvdbEpisode>? Episodes { get; set; }
     }
 
     public class TvdbSeriesSummary
