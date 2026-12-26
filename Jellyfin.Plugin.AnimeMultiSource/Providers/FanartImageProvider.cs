@@ -19,8 +19,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 {
     public class FanartImageProvider : IRemoteImageProvider, IHasOrder
     {
-        // Run before Jellyfin's core providers (default order 50) for anime libraries.
-        public int Order => 20;
+        // Run before Jellyfin's core providers (its TMDb ones have order 1) in libraries without a saved order.
+        public int Order => -20;
 
         private readonly ILogger<FanartImageProvider> _logger;
         private FanartClient _fanartClient;
@@ -300,7 +300,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     ProviderName = Name,
                     Url = image.Url!,
                     Type = type,
-                    Language = NormalizeLanguage(image.Language)
+                    // "00" is Fanart.tv's "no language"; Jellyfin expects null for that.
+                    Language = NormalizeLanguage(image.Language) is var language && language != "00" ? language : null
                 };
 
                 var size = await TryGetImageSizeAsync(image.Url!, cancellationToken);
@@ -389,9 +390,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.Range = new RangeHeaderValue(0, 65535);
-                using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                using var response = await ImageHttpClient.GetStartAsync(url, 65535, cancellationToken);
                 if (!response.IsSuccessStatusCode)
                 {
                     return null;
@@ -412,7 +411,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return (width, height);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogDebug(ex, "Failed to probe Fanart.tv image size for {Url}", url);
             }

@@ -258,6 +258,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // its persisted cache are unaffected.
         private static readonly ConcurrentDictionary<int, (DateTimeOffset At, AniListMovieMedia Media)> _movieMediaCache = new();
 
+        private const int AniListMovieCacheMaxEntries = 5000;
+
         // AniList can still answer 429 when other software shares the IP: wait as long as it asks and try again.
         private async Task<HttpResponseMessage> PostAniListWithRetryAsync(StringContent content, string what, CancellationToken cancellationToken)
         {
@@ -311,7 +313,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             try
             {
-                var content = new StringContent(JsonSerializer.Serialize(new { query, variables = new { id } }), System.Text.Encoding.UTF8, "application/json");
+                using var content = new StringContent(JsonSerializer.Serialize(new { query, variables = new { id } }), System.Text.Encoding.UTF8, "application/json");
 
                 using var response = await PostAniListWithRetryAsync(content, $"movie fetch for {anilistId}", cancellationToken);
                 if (!response.IsSuccessStatusCode)
@@ -324,6 +326,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 var media = parsed?.Data?.Media;
                 if (media != null)
                 {
+                    if (_movieMediaCache.Count >= AniListMovieCacheMaxEntries)
+                    {
+                        _movieMediaCache.Clear();
+                    }
+
                     _movieMediaCache[id] = (DateTimeOffset.UtcNow, media);
                 }
 
@@ -413,13 +420,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 var jsonRequest = JsonSerializer.Serialize(request);
                 using var content = new StringContent(jsonRequest, System.Text.Encoding.UTF8, "application/json");
 
-                await EnforceAniListRateLimitAsync(cancellationToken);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(ExternalRequestTimeout);
-                using var response = await _httpClient.PostAsync("https://graphql.anilist.co", content, timeout.Token);
+                using var response = await PostAniListWithRetryAsync(content, $"fetch for {anilistId}", cancellationToken);
                 if (response.IsSuccessStatusCode)
                 {
-                    var json = await response.Content.ReadAsStringAsync(timeout.Token);
+                    var json = await response.Content.ReadAsStringAsync(cancellationToken);
                     var aniListResponse = JsonSerializer.Deserialize<AniListResponse>(json);
                     var media = aniListResponse?.Data?.Media;
                     if (media != null)
@@ -471,17 +475,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     JsonSerializer.Serialize(request),
                     System.Text.Encoding.UTF8,
                     "application/json");
-                await EnforceAniListRateLimitAsync(cancellationToken);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(ExternalRequestTimeout);
-                using var response = await _httpClient.PostAsync("https://graphql.anilist.co", content, timeout.Token);
+                using var response = await PostAniListWithRetryAsync(content, $"lookup of MAL {malId}", cancellationToken);
                 if (!response.IsSuccessStatusCode)
                 {
                     _logger.LogDebug("AniList idMal lookup returned status code: {StatusCode}", response.StatusCode);
                     return null;
                 }
 
-                var json = await response.Content.ReadAsStringAsync(timeout.Token);
+                var json = await response.Content.ReadAsStringAsync(cancellationToken);
                 var media = JsonSerializer.Deserialize<AniListResponse>(json)?.Data?.Media;
                 return media?.Id > 0 ? media.Id : null;
             }
@@ -728,6 +729,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     Media(id: $id) {
                         id
                         idMal
+                        type
+                        format
                         title {
                             romaji
                             english
@@ -755,17 +758,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var jsonRequest = JsonSerializer.Serialize(request);
             using var content = new StringContent(jsonRequest, System.Text.Encoding.UTF8, "application/json");
 
-            await EnforceAniListRateLimitAsync(cancellationToken);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(ExternalRequestTimeout);
-            using var response = await _httpClient.PostAsync("https://graphql.anilist.co", content, timeout.Token);
+            using var response = await PostAniListWithRetryAsync(content, $"season fetch for {aniListId}", cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("AniList season fetch failed for {AniListId} with status {Status}", aniListId, response.StatusCode);
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync(timeout.Token);
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
             var aniListResponse = JsonSerializer.Deserialize<AniListResponse>(json);
             var media = aniListResponse?.Data?.Media;
             if (media == null)
@@ -802,7 +802,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public async Task<AniListSeasonDetail?> GetSeasonByNumberAsync(int baseAniListId, int seasonNumber, CancellationToken cancellationToken = default)
         {
-            if (seasonNumber < 0)
+            // Season 0 has no entry of its own.
+            if (seasonNumber < 1)
             {
                 return null;
             }
@@ -813,11 +814,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 _logger.LogWarning("Refusing to walk {SeasonNumber} seasons for AniList ID {AniListId}; limit is {Limit}", seasonNumber, baseAniListId, MaxSeasonWalk);
                 return null;
-            }
-
-            if (seasonNumber == 0)
-            {
-                return await GetSpecialSeasonDetailAsync(baseAniListId, cancellationToken);
             }
 
             if (seasonNumber == 1)
@@ -889,7 +885,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return null;
                 }
 
-                var sequelDetail = await GetAniListSeasonDetailAsync(nextId.Value, forceRefresh: true, cancellationToken: cancellationToken);
+                var sequelDetail = await GetAniListSeasonDetailAsync(nextId.Value, cancellationToken: cancellationToken);
+                if (sequelDetail is { Format: null })
+                {
+                    // Cached before the format was asked for.
+                    sequelDetail = await GetAniListSeasonDetailAsync(nextId.Value, forceRefresh: true, cancellationToken: cancellationToken);
+                }
+
                 if (sequelDetail == null)
                 {
                     return null;
@@ -904,119 +906,17 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
         }
 
-        private int? SelectNextRelation(AniListSeasonDetail detail)
+        // Only a sequel leads to the next season; a side story or an alternative version is another story.
+        private int? SelectNextRelation(AniListSeasonDetail detail) =>
+            SelectPreferredRelation(detail.Relations?.Where(e => e?.Node?.Type is null or "ANIME"), "SEQUEL");
+
+        /// <summary>Pure: whether an entry reached through a film or OVA is the next season, by its format.</summary>
+        internal static bool IsSeasonCandidate(AniListSeasonDetail detail)
         {
-            if (detail.Relations == null || detail.Relations.Count == 0)
-            {
-                return null;
-            }
-
-            int RelationScore(string relationType)
-            {
-                return relationType.ToUpperInvariant() switch
-                {
-                    "SEQUEL" => 3,
-                    "SIDE_STORY" => 2,
-                    "ALTERNATIVE" => 1,
-                    _ => 0
-                };
-            }
-
-            int FormatScore(AniListRelationEdge edge)
-            {
-                var format = edge.Node?.Format?.ToUpperInvariant() ?? string.Empty;
-                return format switch
-                {
-                    "TV" => 5,
-                    "TV_SHORT" => 4,
-                    "ONA" => 3,
-                    "OVA" => 2,
-                    "MOVIE" => 1,
-                    _ => 0
-                };
-            }
-
-            var candidate = detail.Relations
-                .Where(e => e?.Node != null && !string.IsNullOrEmpty(e.Node.Id.ToString()))
-                .OrderByDescending(e => IsSeasonCandidateFromEdge(e) ? 1 : 0)
-                .ThenByDescending(e => RelationScore(e!.RelationType ?? string.Empty))
-                .ThenByDescending(FormatScore)
-                .FirstOrDefault();
-
-            return candidate?.Node?.Id;
-        }
-
-        private bool IsSeasonCandidateFromEdge(AniListRelationEdge edge)
-        {
-            var node = edge.Node;
-            if (node == null) return false;
-
-            // Use available edge data first; fall back to cached season detail if we have it.
-            if (IsTvFormat(node.Format))
-            {
-                return true;
-            }
-
-            // If we have cached detail, reuse to inspect duration.
-            if (TryGetAniListCache(_aniListSeasonCache, node.Id, "season", out AniListSeasonDetail cachedDetail))
-            {
-                return IsSeasonCandidate(cachedDetail);
-            }
-
-            return false;
-        }
-
-        private bool IsSeasonCandidate(AniListSeasonDetail detail)
-        {
-            // Season-like if TV/TV_SHORT, or typical episode duration, or specific known long-episode TV entries.
-            if (IsTvFormat(detail.Format))
-            {
-                return true;
-            }
-
-            if (detail.Duration.HasValue && detail.Duration.Value <= 60)
-            {
-                return true;
-            }
-
-            var title = (detail.TitleEnglish ?? detail.TitleRomaji ?? detail.TitleNative ?? string.Empty).ToLowerInvariant();
-            if (title.Contains("initial d") && title.Contains("third stage"))
-            {
-                return true;
-            }
-
-            return false;
-        }
-        private async Task<AniListSeasonDetail?> GetSpecialSeasonDetailAsync(int baseAniListId, CancellationToken cancellationToken = default)
-        {
-            var visited = new HashSet<int>();
-            var currentId = baseAniListId;
-
-            while (visited.Add(currentId))
-            {
-                var detail = await GetAniListSeasonDetailAsync(currentId, cancellationToken: cancellationToken);
-                if (detail == null)
-                {
-                    return null;
-                }
-
-                var specialId = SelectSpecialRelation(detail.Relations);
-                if (specialId.HasValue)
-                {
-                    _logger.LogInformation("Using special/OVA AniList ID {SpecialId} for base AniList ID {BaseId}", specialId, baseAniListId);
-                    return await GetAniListSeasonDetailAsync(specialId.Value, cancellationToken: cancellationToken);
-                }
-
-                if (!detail.SequelAniListId.HasValue)
-                {
-                    break;
-                }
-
-                currentId = detail.SequelAniListId.Value;
-            }
-
-            _logger.LogDebug("No specials/OVAs found for base AniList ID {BaseId}", baseAniListId);
-            return null;
+            // Initial D Third Stage is a film that stands for a season.
+            return IsTvFormat(detail.Format)
+                || (string.Equals(detail.Format, "ONA", StringComparison.OrdinalIgnoreCase) && detail.Episodes != 1)
+                || detail.AniListId == 187;
         }
 
         public async Task<int> GetRootAniListIdAsync(long aniListId, CancellationToken cancellationToken = default)
@@ -1724,7 +1624,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // when AniDB can't be asked.
         private (List<string> Tags, string? MainTitle) GetStaleAniDbData(long anidbId)
         {
-            if (_aniDbCache.TryGetValue(anidbId, out var cached))
+            if (_aniDbCache.TryGetValue(anidbId, out var cached) && DateTimeOffset.UtcNow - cached.CachedAt < PersistentCacheMaxAge)
             {
                 _logger.LogDebug("Using stale AniDB cache for ID {AniDbId} (age: {Age:F1} hours)", anidbId, (DateTimeOffset.UtcNow - cached.CachedAt).TotalHours);
                 return (new List<string>(cached.Tags), cached.MainTitle);
@@ -1778,123 +1678,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 _logger.LogError(ex, "Error decompressing gzipped response");
                 throw;
-            }
-        }
-
-        // Also update the TestAniDbConnectionAsync method to handle compression:
-        public async Task<bool> TestAniDbConnectionAsync(string clientName, string clientVersion, CancellationToken cancellationToken = default)
-        {
-            EnsurePersistentCacheLoaded();
-
-            // Any access while banned extends AniDB's ban: a test must not knock on the door either.
-            if (IsAniDbTemporarilyBanned(out var remainingBan, out var banReason))
-            {
-                _logger.LogWarning("AniDB API connection test skipped: requests paused until {BanUntil:u} (remaining {Remaining:F1} hours) because {Reason}", DateTimeOffset.UtcNow + remainingBan, remainingBan.TotalHours, banReason);
-                return false;
-            }
-
-            await AniDbRequestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                if (IsAniDbTemporarilyBanned(out remainingBan, out banReason))
-                {
-                    _logger.LogWarning("AniDB API connection test skipped: requests paused until {BanUntil:u} (remaining {Remaining:F1} hours) because {Reason}", DateTimeOffset.UtcNow + remainingBan, remainingBan.TotalHours, banReason);
-                    return false;
-                }
-
-                await WaitForAniDbRequestSlotAsync(2000, cancellationToken).ConfigureAwait(false);
-
-                // Test with a known working anime (Natsume's Book of Friends - AniDB ID 5787)
-                var testUrl = $"http://api.anidb.net:9001/httpapi?request=anime&client={clientName}&clientver={clientVersion}&protover=1&aid=5787";
-
-                using var response = await _httpClient.GetAsync(testUrl, cancellationToken).ConfigureAwait(false);
-                _lastAniDbRequest = DateTime.UtcNow;
-
-                if (IsAniDbRateLimited(response))
-                {
-                    var backoff = GetRetryAfterDelay(response, AniDbRateLimitBackoff);
-                    SetAniDbRateLimitPause($"AniDB rate-limit response ({(int)response.StatusCode} {response.StatusCode})", backoff);
-                    return false;
-                }
-
-                if (response.IsSuccessStatusCode)
-                {
-                    byte[] responseData = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-                    string content;
-
-                    if (IsGzipped(responseData))
-                    {
-                        content = DecompressGzip(responseData);
-                    }
-                    else
-                    {
-                        content = System.Text.Encoding.UTF8.GetString(responseData);
-                    }
-
-                    if (ContainsAniDbBanMessage(content))
-                    {
-                        HandleAniDbNotice(content);
-                        return false;
-                    }
-
-                    if (!string.IsNullOrEmpty(content) && content.Contains("<anime"))
-                    {
-                        _logger.LogInformation("AniDB API connection test successful");
-                        return true;
-                    }
-                }
-
-                _logger.LogWarning("AniDB API connection test failed. Status: {StatusCode}", response.StatusCode);
-                return false;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "AniDB API connection test failed with exception");
-                return false;
-            }
-            finally
-            {
-                AniDbRequestGate.Release();
-            }
-        }
-
-        private string CleanXmlContent(string xmlContent)
-        {
-            if (string.IsNullOrEmpty(xmlContent))
-                return xmlContent;
-
-            try
-            {
-                // Remove any invalid XML characters (like 0x1F)
-                // Valid XML characters: #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]
-                var validChars = xmlContent.Where(ch =>
-                    ch == 0x9 ||
-                    ch == 0xA ||
-                    ch == 0xD ||
-                    (ch >= 0x20 && ch <= 0xD7FF) ||
-                    (ch >= 0xE000 && ch <= 0xFFFD) ||
-                    (ch >= 0x10000 && ch <= 0x10FFFF)
-                ).ToArray();
-
-                var cleaned = new string(validChars);
-
-                // Also try to detect if this might be an error message instead of XML
-                if (cleaned.Contains("error") || cleaned.Contains("Error") || cleaned.Length < 10)
-                {
-                    _logger.LogWarning("AniDB response appears to be an error or too short: {Content}", cleaned);
-                    return string.Empty;
-                }
-
-                return cleaned;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error cleaning XML content");
-                return string.Empty;
             }
         }
 
@@ -2408,61 +2191,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return best?.Node?.Id;
         }
 
-        private int? SelectSpecialRelation(IEnumerable<AniListRelationEdge>? edges)
-        {
-            if (edges == null) return null;
-
-            int Score(AniListRelationEdge edge)
-            {
-                var relation = edge.RelationType?.ToUpperInvariant() ?? string.Empty;
-                var format = edge.Node?.Format?.ToUpperInvariant() ?? string.Empty;
-                var type = edge.Node?.Type?.ToUpperInvariant() ?? string.Empty;
-
-                if (type != "ANIME")
-                {
-                    return -1;
-                }
-
-                var isSpecialFormat = format is "OVA" or "SPECIAL" or "ONA";
-                if (!isSpecialFormat && relation != "SIDE_STORY")
-                {
-                    return -1;
-                }
-
-                if (relation == "SEQUEL" && format == "OVA")
-                {
-                    return 4;
-                }
-
-                if (relation == "SIDE_STORY" && format == "SPECIAL")
-                {
-                    return 3;
-                }
-
-                if (relation == "SIDE_STORY" && format == "OVA")
-                {
-                    return 2;
-                }
-
-                if (relation == "SEQUEL" && format == "SPECIAL")
-                {
-                    return 1;
-                }
-
-                return 0;
-            }
-
-            var best = edges
-                .Where(edge => edge?.Node != null)
-                .Select(edge => new { Edge = edge, Score = Score(edge!) })
-                .Where(x => x.Score >= 0)
-                .OrderByDescending(x => x.Score)
-                .FirstOrDefault();
-
-            return best?.Edge?.Node?.Id;
-        }
-
-        private bool IsTvFormat(string? format)
+        private static bool IsTvFormat(string? format)
         {
             var upper = format?.ToUpperInvariant() ?? string.Empty;
             return upper == "TV" || upper == "TV_SHORT";

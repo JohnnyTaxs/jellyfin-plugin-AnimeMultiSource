@@ -70,8 +70,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         /// <summary>
         /// Identifies the movie, then completes the match with the other ids (AniDB for tags, TMDb/IMDb for artwork) from
-        /// the anime-lists API. The Fribb list is only used to turn ids the movie already has into an AniList/MAL id; a
-        /// match from it already carries its AniDB id, so the API does not complete it.
+        /// the anime-lists API, or from the Fribb mapping when the API is off or has no answer.
         /// </summary>
         public async Task<MovieMatch?> IdentifyAsync(MovieInfo info, PluginConfiguration config, CancellationToken cancellationToken)
         {
@@ -79,6 +78,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             if (match != null && match.Method != "api")
             {
                 await CompleteFromApiAsync(match, config, cancellationToken).ConfigureAwait(false);
+                await CompleteFromMappingAsync(match, info.Name, cancellationToken).ConfigureAwait(false);
             }
 
             return match;
@@ -114,7 +114,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             // 3) other ids the item carries (Jellyfin's TMDb provider, a typed AniDB id), through the Fribb mapping
-            var fromMapping = await MatchFromStoredIdsViaMappingAsync(info).ConfigureAwait(false);
+            var fromMapping = await MatchFromStoredIdsViaMappingAsync(info, cancellationToken).ConfigureAwait(false);
             if (fromMapping != null)
             {
                 return fromMapping;
@@ -245,6 +245,49 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             match.ImdbId ??= entry.ImdbIds.Count == 1 ? entry.ImdbIds[0] : null;
         }
 
+        // The same for a film identified by an AniList/MAL id alone (stored by an earlier refresh, or in its .plexmatch).
+        private async Task CompleteFromMappingAsync(MovieMatch match, string? name, CancellationToken cancellationToken)
+        {
+            if (match.AniDbId.HasValue)
+            {
+                return;
+            }
+
+            await LoadMappingAsync(name, cancellationToken).ConfigureAwait(false);
+            var mapping = _animeListMapper.FindFilm(match.AniListId, match.MalId);
+            if (mapping == null || IsTvType(mapping.type))
+            {
+                return; // a film is never a TV entry: do not add that show's other ids
+            }
+
+            match.AniListId ??= mapping.anilist_id;
+            match.MalId ??= mapping.mal_id;
+            match.AniDbId = mapping.anidb_id;
+            match.KitsuId ??= mapping.kitsu_id;
+            match.AniSearchId ??= mapping.anisearch_id;
+            match.TmdbId ??= SingleTmdbMovieId(mapping);
+            match.ImdbId ??= SingleImdbId(mapping);
+        }
+
+        private async Task LoadMappingAsync(string? name, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await _animeListMapper.LoadAnimeListsAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The mapper logs the failure (its own download timeout included); a set loaded earlier is still usable.
+                _logger.LogDebug("Fribb mapping unavailable while identifying movie '{Name}'; using the last loaded set, if any", name);
+            }
+        }
+
+        private static long? SingleTmdbMovieId(AnimeMapping mapping) => mapping.TmdbMovieIds is { Count: 1 } ids ? ids[0] : null;
+
+        // Several films can share one IMDb id (Initial D Legend 1-3); only an unambiguous one is passed on.
+        private string? SingleImdbId(AnimeMapping mapping) =>
+            mapping.imdb_id is { Length: 1 } one && _animeListMapper.GetSingleMappingByImdbId(one[0]) == mapping ? one[0] : null;
+
         private async Task<AnimeCandidate?> LookupSingleAsync(PluginConfiguration config, string idName, string idValue, CancellationToken cancellationToken)
         {
             var found = await _apiClient.LookupAsync(config.EffectiveAnimeListsApiUrl, idName, idValue, cancellationToken).ConfigureAwait(false);
@@ -288,7 +331,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             // A stored Kitsu id is kept so the parental-rating fallback still works for films the API cannot complete.
-            // (AniDB/TMDb/IMDb are not carried over: they are re-read from the API so a wrong stored one cannot linger.)
+            // (AniDB/TMDb/IMDb are not carried over: they are re-read from the API or Fribb so a wrong stored one cannot linger.)
             long? kitsu = TryGetId(info.ProviderIds, Constants.KitsuProviderId, out var k) ? k : null;
 
             _logger.LogDebug("Movie '{Name}' already has AniList {AniList} / MAL {Mal}; using it", info.Name, aniList, mal);
@@ -299,7 +342,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         /// Step 3: a Kitsu, AniDB, TMDb or IMDb id the item carries, resolved through the Fribb mapping. Works without the
         /// anime-lists API. TVDB is not used: a movie's TVDB id is a TVDB movie id, while Fribb only lists series ids.
         /// </summary>
-        private async Task<MovieMatch?> MatchFromStoredIdsViaMappingAsync(MovieInfo info)
+        private async Task<MovieMatch?> MatchFromStoredIdsViaMappingAsync(MovieInfo info, CancellationToken cancellationToken)
         {
             var ids = info.ProviderIds;
             if (ids == null || ids.Count == 0)
@@ -312,16 +355,16 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             long? tmdb = TryGetId(ids, MetadataProvider.Tmdb.ToString(), out var t) ? t : null;
             var imdb = TryGetString(ids, MetadataProvider.Imdb.ToString());
 
-            return await MatchViaMappingAsync(kitsu, aniDb, tmdb, imdb, info.Name, "existing-id").ConfigureAwait(false);
+            return await MatchViaMappingAsync(kitsu, aniDb, tmdb, imdb, info.Name, "existing-id", cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
         /// The "Identify" dialog's AniDB field: the entry the Fribb mapping gives that AniDB id, or null. Needs no API.
         /// </summary>
-        public Task<MovieMatch?> FindByAniDbIdAsync(Dictionary<string, string>? ids)
+        public Task<MovieMatch?> FindByAniDbIdAsync(Dictionary<string, string>? ids, CancellationToken cancellationToken)
         {
             return ids != null && TryGetId(ids, Constants.AniDbProviderId, out var aniDb)
-                ? MatchViaMappingAsync(null, aniDb, null, null, null, "identify")
+                ? MatchViaMappingAsync(null, aniDb, null, null, null, "identify", cancellationToken)
                 : Task.FromResult<MovieMatch?>(null);
         }
 
@@ -329,41 +372,32 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         /// Resolves the first id the Fribb mapping knows, most specific first: Kitsu and AniDB name one entry; a TMDb movie
         /// or IMDb id only counts when a single entry carries it. The entry must give an AniList or MAL id.
         /// </summary>
-        private async Task<MovieMatch?> MatchViaMappingAsync(long? kitsu, long? aniDb, long? tmdbMovie, string? imdb, string? name, string source)
+        private async Task<MovieMatch?> MatchViaMappingAsync(long? kitsu, long? aniDb, long? tmdbMovie, string? imdb, string? name, string source, CancellationToken cancellationToken)
         {
             if (!kitsu.HasValue && !aniDb.HasValue && !tmdbMovie.HasValue && string.IsNullOrWhiteSpace(imdb))
             {
                 return null;
             }
 
-            try
-            {
-                await _animeListMapper.LoadAnimeListsAsync().ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                // The mapper logs the failure (its own download timeout included); a set loaded earlier is still usable.
-                _logger.LogDebug("Fribb mapping unavailable while identifying movie '{Name}'; using the last loaded set, if any", name);
-            }
+            await LoadMappingAsync(name, cancellationToken).ConfigureAwait(false);
 
             var candidates = new (string Kind, Func<AnimeMapping?> Lookup)[]
             {
                 ("Kitsu", () => kitsu.HasValue ? _animeListMapper.GetMappingByKitsuId(kitsu.Value) : null),
                 ("AniDB", () => aniDb.HasValue ? _animeListMapper.GetMappingByAniDbId(aniDb.Value) : null),
                 ("TMDb", () => tmdbMovie.HasValue ? _animeListMapper.GetSingleMappingByTmdbMovieId(tmdbMovie.Value) : null),
-                // A film is never a TV entry; an IMDb id pointing at one was set on the wrong item.
-                ("IMDb", () => string.IsNullOrWhiteSpace(imdb) ? null : _animeListMapper.GetSingleMappingByImdbId(imdb.Trim()) is { } m && !IsTvType(m.type) ? m : null)
+                ("IMDb", () => string.IsNullOrWhiteSpace(imdb) ? null : _animeListMapper.GetSingleMappingByImdbId(imdb.Trim()))
             };
 
             foreach (var (kind, lookup) in candidates)
             {
                 var mapping = lookup();
-                if (mapping == null || (!mapping.anilist_id.HasValue && !mapping.mal_id.HasValue))
+                // A film is never a TV entry; an id pointing at one was set on the wrong item.
+                if (mapping == null || IsTvType(mapping.type) || (!mapping.anilist_id.HasValue && !mapping.mal_id.HasValue))
                 {
                     continue;
                 }
 
-                var tmdbIds = mapping.TmdbMovieIds;
                 _logger.LogInformation(
                     "Movie '{Name}' identified via its {Kind} id (Fribb mapping): AniList {AniList}, MAL {Mal}, AniDB {AniDb}",
                     name, kind, mapping.anilist_id, mapping.mal_id, mapping.anidb_id);
@@ -374,9 +408,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     AniDbId = mapping.anidb_id,
                     KitsuId = mapping.kitsu_id,
                     AniSearchId = mapping.anisearch_id,
-                    TmdbId = tmdbIds.Count == 1 ? tmdbIds[0] : null,
-                    // Several films can share one IMDb id (Initial D Legend 1-3); only an unambiguous one is passed on.
-                    ImdbId = mapping.imdb_id is { Length: 1 } one && _animeListMapper.GetSingleMappingByImdbId(one[0]) == mapping ? one[0] : null,
+                    TmdbId = SingleTmdbMovieId(mapping),
+                    ImdbId = SingleImdbId(mapping),
                     Method = source,
                     Score = 1.0
                 };
@@ -415,7 +448,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // Without the API, a TMDb movie or IMDb id still becomes an anime id through the Fribb mapping.
             if (string.IsNullOrWhiteSpace(config.EffectiveAnimeListsApiUrl))
             {
-                return await MatchViaMappingAsync(null, null, plex.TmdbId, plex.ImdbId, name, "plexmatch").ConfigureAwait(false);
+                return await MatchViaMappingAsync(null, null, plex.TmdbId, plex.ImdbId, name, "plexmatch", cancellationToken).ConfigureAwait(false);
             }
 
             AnimeCandidate? entry = null;

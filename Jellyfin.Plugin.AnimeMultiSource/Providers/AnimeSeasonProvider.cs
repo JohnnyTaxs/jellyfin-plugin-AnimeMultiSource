@@ -21,8 +21,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 {
     public class AnimeSeasonProvider : IRemoteMetadataProvider<Season, SeasonInfo>, IHasOrder
     {
-        // Run before Jellyfin's core providers (default order 50) for anime libraries.
-        public int Order => 10;
+        // Run before Jellyfin's core providers (its TMDb ones have order 1) in libraries without a saved order.
+        public int Order => -30;
 
         private readonly ILogger<AnimeSeasonProvider> _logger;
         private readonly ApiService _apiService;
@@ -86,7 +86,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return result;
             }
 
-            var baseAniListId = await ResolveRootAniListIdAsync(info, cancellationToken);
+            // .plexmatch is read first: a corrected one must win over the ids an earlier refresh stored on the series.
+            var plexMatch = await ReadPlexMatchAsync(info, cancellationToken);
+            await LoadMappingsAsync(cancellationToken);
+            var fromPlexMatch = plexMatch == null ? null : _animeListMapper.FindByPlexMatch(plexMatch);
+            var seriesTvdbId = GetSeriesTvdbId(info, plexMatch, fromPlexMatch);
+            var baseAniListId = await ResolveRootAniListIdAsync(info, plexMatch, fromPlexMatch, seriesTvdbId, cancellationToken);
             var seasonNumber = resolvedSeasonNumber.Value;
             if (!baseAniListId.HasValue)
             {
@@ -100,12 +105,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // it takes the entry's rating, genres, studios and people, but not its title, overview or ids. Only when the API
             // has no answer (or is off) is the season placed from Fribb's mapping, by the series' TVDB id and each entry's TVDB
             // season; AniList's sequel links are the last resort.
-            // Only the series' own TVDB id: a season's Tvdb id is the TVDB id of that season.
-            long? seriesTvdbId = info.SeriesProviderIds != null
-                && TryGetValueIgnoreCase(info.SeriesProviderIds, MetadataProvider.Tvdb.ToString(), out var seriesTvdbValue)
-                && long.TryParse(seriesTvdbValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedTvdbId)
-                    ? parsedTvdbId
-                    : null;
             var entry = seasonNumber >= 1
                 ? await _seasonEntryResolver.ResolveAsync(_config.EffectiveAnimeListsApiUrl, baseAniListId.Value, seriesTvdbId, seasonNumber, cancellationToken)
                 : null;
@@ -121,12 +120,24 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             _logger.LogInformation("Fetching season metadata for {Name} S{SeasonNumber} using AniList base ID {AniListId}", info.Name, seasonNumber, baseAniListId);
 
-            ApiService.AniListSeasonDetail? seasonDetail = null;
+            // Season 0 is one folder for unrelated OVAs and specials: no single entry's title, dates, rating, genres, people or
+            // ids describe it, so it only gets its name.
             if (seasonNumber == 0)
             {
-                seasonDetail = await _apiService.GetSeasonByNumberAsync(baseAniListId.Value, seasonNumber, cancellationToken);
+                result.Item = new Season
+                {
+                    Name = "Specials",
+                    SortName = "Season 00",
+                    ForcedSortName = "Season 00",
+                    OriginalTitle = "Specials",
+                    IndexNumber = 0
+                };
+                result.HasMetadata = true;
+                return result;
             }
-            else if (entry?.OwnsEntry == true && entry.AniListId is long ownId && ownId <= int.MaxValue)
+
+            ApiService.AniListSeasonDetail? seasonDetail = null;
+            if (entry?.OwnsEntry == true && entry.AniListId is long ownId && ownId <= int.MaxValue)
             {
                 seasonDetail = await _apiService.GetAniListSeasonDetailAsync((int)ownId, cancellationToken: cancellationToken);
             }
@@ -137,7 +148,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             // What the season card takes from its entry: rating, genres, studios, people, tags. A season that owns its entry
-            // uses it; a split season uses the shared entry; season 0 uses its own special entry.
+            // uses it; a split season uses the shared entry.
             var dataAniListId = seasonDetail?.AniListId ?? entry?.AniListId;
             var dataMalId = seasonDetail?.MalId ?? entry?.MalId;
             var details = await LoadEntryDetailsAsync(dataAniListId, dataMalId, entry?.KitsuId, cancellationToken);
@@ -146,7 +157,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 if (_config.SeasonTitleFormat == SeasonTitleFormatType.Numbered)
                 {
-                    var seasonNameFallback = seasonNumber <= 0 ? "Specials" : GetLocalizedSeasonNumberName(seasonNumber);
+                    var seasonNameFallback = GetLocalizedSeasonNumberName(seasonNumber);
                     var sortNameFallback = $"Season {seasonNumber:00}";
                     _logger.LogWarning(
                         "No season detail found for {Name} S{SeasonNumber} (AniList base {AniListId}); applying numbered fallback title",
@@ -179,12 +190,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             var seasonName = GetSeasonName(seasonDetail, seasonNumber, info.Name);
             var sortName = $"Season {seasonNumber:00}";
-            var originalTitle = seasonNumber == 0
-                ? seasonName
-                : seasonDetail.TitleEnglish
-                    ?? seasonDetail.TitleRomaji
-                    ?? seasonDetail.TitleNative
-                    ?? seasonName;
+            var originalTitle = seasonDetail.TitleEnglish
+                ?? seasonDetail.TitleRomaji
+                ?? seasonDetail.TitleNative
+                ?? seasonName;
 
             string? overview = null;
             int? malIdForOverview = seasonDetail.MalId;
@@ -192,7 +201,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // wrong synopsis whenever the season's AniList entry has no idMal.
             if (ShouldUseJikanOverview() && !malIdForOverview.HasValue && seasonNumber == 1)
             {
-                malIdForOverview = await ResolveSeriesMalIdAsync(info);
+                malIdForOverview = await ResolveSeriesMalIdAsync(info, plexMatch, cancellationToken);
             }
 
             if (ShouldUseJikanOverview() && malIdForOverview.HasValue)
@@ -201,16 +210,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 overview = jikanData?.Synopsis;
             }
 
-            if (string.IsNullOrWhiteSpace(overview))
+            // "MAL (Jikan) only" means only: no AniList text instead.
+            if (string.IsNullOrWhiteSpace(overview) && _config.SeasonOverviewSource != SeasonOverviewSourceType.Jikan)
             {
                 overview = DescriptionText.StripHtmlOrNull(seasonDetail.Description);
-            }
-
-            // Season 0 is one folder for unrelated OVAs/specials; one entry's metadata must not
-            // describe the whole season.
-            if (seasonNumber == 0)
-            {
-                overview = null;
             }
 
             var season = new Season
@@ -229,43 +232,16 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 season.ProductionYear = seasonDetail.StartDate.Value.Year;
             }
 
-            if (seasonDetail.EndDate.HasValue)
-            {
-                // Season does not expose a dedicated end date field in some Jellyfin versions; ignore if not supported.
-            }
-
             if (seasonDetail.AverageScore.HasValue)
             {
                 season.CommunityRating = (float)(seasonDetail.AverageScore.Value / 10.0);
             }
 
             season.ProviderIds ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (seasonNumber != 0)
+            season.SetProviderId(Constants.AniListProviderId, seasonDetail.AniListId.ToString());
+            if (seasonDetail.MalId.HasValue)
             {
-                if (seasonDetail.StartDate.HasValue)
-                {
-                    season.PremiereDate = seasonDetail.StartDate.Value;
-                    season.ProductionYear = seasonDetail.StartDate.Value.Year;
-                }
-
-                if (seasonDetail.AverageScore.HasValue)
-                {
-                    season.CommunityRating = (float)(seasonDetail.AverageScore.Value / 10.0);
-                }
-
-                if (seasonDetail.Genres?.Count > 0)
-                {
-                    var genres = seasonDetail.Genres;
-                    season.Genres = genres.ToArray();
-                }
-
-                // A season-0 AniList entry describes only one special; never apply its ids to
-                // the whole Specials season.
-                season.SetProviderId(Constants.AniListProviderId, seasonDetail.AniListId.ToString());
-                if (seasonDetail.MalId.HasValue)
-                {
-                    season.SetProviderId(Constants.MalProviderId, seasonDetail.MalId.Value.ToString());
-                }
+                season.SetProviderId(Constants.MalProviderId, seasonDetail.MalId.Value.ToString());
             }
 
             if (details != null)
@@ -298,13 +274,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 if (!kitsuId.HasValue && aniListId.HasValue)
                 {
-                    await _animeListMapper.LoadAnimeListsAsync();
+                    await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
                     kitsuId = _animeListMapper.GetMappingByAniListId(aniListId.Value)?.kitsu_id;
                 }
 
                 return await _entryDetails.LoadAsync(_config, aniListId, malId, kitsuId, includePeople: true, cancellationToken);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogError(ex, "Error loading details for AniList {AniListId} / MAL {MalId}", aniListId, malId);
                 return null;
@@ -365,9 +341,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             // Match on any id the series has, not only AniList: a TVDB/IMDb-only series can
-            // still be excluded before the plugin ever writes an AniList id.
+            // still be excluded before the plugin ever writes an AniList id. The tag count is not an id: two series can share it.
             var providerIds = info.SeriesProviderIds
-                .Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
+                .Where(pair => !string.IsNullOrWhiteSpace(pair.Value)
+                    && !string.Equals(pair.Key, Constants.ScoreProviderId, StringComparison.OrdinalIgnoreCase))
                 .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.OrdinalIgnoreCase);
             if (providerIds.Count == 0)
@@ -396,92 +373,77 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return ImageHttpClient.GetAsync(url, cancellationToken);
         }
 
-        private async Task<int?> ResolveRootAniListIdAsync(SeasonInfo info, CancellationToken cancellationToken = default)
+        // .plexmatch in the series folder; null without one, for a virtual season (no folder) or when it cannot be read.
+        private async Task<PlexMatchData?> ReadPlexMatchAsync(SeasonInfo info, CancellationToken cancellationToken)
         {
-            // 1) The series' AniList id. Never the season's own: it may be a wrong one from an earlier refresh.
-            var idFromInfo = GetAniListIdFromInfo(info);
-            if (idFromInfo.HasValue)
+            var seriesDir = string.IsNullOrWhiteSpace(info.Path) ? null : Directory.GetParent(info.Path)?.FullName;
+            var path = string.IsNullOrEmpty(seriesDir) ? null : Path.Combine(seriesDir, Constants.PlexMatchFileName);
+            if (path == null || !File.Exists(path))
             {
-                return await GetFirstSeasonAniListIdAsync(idFromInfo.Value, cancellationToken, GetSeriesTvdbId(info));
-            }
-
-            // 1b) A manual Identify can leave only a MAL/Kitsu/TVDB/IMDb id on the series.
-            var mappedId = await ResolveAniListIdFromOtherProviderIdsAsync(info, cancellationToken);
-            if (mappedId.HasValue)
-            {
-                return mappedId;
-            }
-
-            // 2) Try reading parent .plexmatch and mapping via Fribb list
-            var seasonPath = info.Path ?? string.Empty;
-            // A virtual season has no folder; Directory.GetParent throws on an empty path.
-            var seriesDir = string.IsNullOrWhiteSpace(seasonPath) ? null : Directory.GetParent(seasonPath)?.FullName;
-            if (string.IsNullOrEmpty(seriesDir))
-            {
-                _logger.LogDebug("No parent directory for season path {Path}", seasonPath);
-                return null;
-            }
-
-            var plexMatchPath = Path.Combine(seriesDir, Constants.PlexMatchFileName);
-            if (!File.Exists(plexMatchPath))
-            {
-                _logger.LogDebug(".plexmatch not found at {PlexMatchPath}", plexMatchPath);
                 return null;
             }
 
             try
             {
-                var content = await File.ReadAllTextAsync(plexMatchPath, cancellationToken);
-                var plexData = _plexMatchParser.ParsePlexMatch(content);
-
-                await _animeListMapper.LoadAnimeListsAsync();
-                AnimeMapping? mapping = null;
-                if (plexData.AniListId.HasValue)
-                {
-                    mapping = _animeListMapper.GetMappingByAniListId(plexData.AniListId.Value)
-                        ?? new AnimeMapping { anilist_id = plexData.AniListId.Value };
-                }
-
-                if (mapping == null && plexData.MalId.HasValue)
-                {
-                    mapping = _animeListMapper.GetMappingByMalId(plexData.MalId.Value)
-                        ?? new AnimeMapping { mal_id = plexData.MalId.Value };
-                }
-
-                if (mapping == null && !string.IsNullOrEmpty(plexData.TvdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByTvdbId(plexData.TvdbId);
-                }
-
-                if (mapping == null && !string.IsNullOrEmpty(plexData.ImdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByImdbId(plexData.ImdbId);
-                }
-
-                if (mapping == null && plexData.TmdbId.HasValue)
-                {
-
-                    mapping = _animeListMapper.GetMappingByTmdbId(plexData.TmdbId.Value);
-                }
-
-                var tvdbId = long.TryParse(plexData.TvdbId, out var plexTvdbId) ? plexTvdbId : GetSeriesTvdbId(info);
-                var rootId = await GetRootFromMappingAsync(mapping, tvdbId, cancellationToken);
-                if (rootId.HasValue)
-                {
-                    _logger.LogInformation("Resolved AniList ID {AniListId} for series '{Title}' via .plexmatch", rootId, plexData.Title);
-                    return rootId;
-                }
+                return _plexMatchParser.ParsePlexMatch(await File.ReadAllTextAsync(path, cancellationToken));
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                throw;
+                _logger.LogWarning(ex, "Could not read {Path}", path);
+                return null;
             }
-            catch (Exception ex)
+        }
+
+        private async Task<int?> ResolveRootAniListIdAsync(SeasonInfo info, PlexMatchData? plexMatch, AnimeMapping? fromPlexMatch, long? seriesTvdbId, CancellationToken cancellationToken)
+        {
+            // 1) .plexmatch, when it names the entry itself or a series other than the stored one. A plain TVDB/IMDb id of the
+            // same series says less than the AniList id the series provider chose from it.
+            // Never the season's own AniList id: it may be a wrong one from an earlier refresh.
+            var stored = GetAniListIdFromInfo(info);
+            if (fromPlexMatch != null && (stored == null || OverridesStored(plexMatch!, fromPlexMatch, _animeListMapper.GetMappingByAniListId(stored.Value))))
             {
-                _logger.LogError(ex, "Error resolving AniList ID from .plexmatch for season path {Path}", seasonPath);
+                var rootId = await GetRootFromMappingAsync(fromPlexMatch, seriesTvdbId, cancellationToken);
+                _logger.LogInformation("Resolved AniList ID {AniListId} for series '{Title}' via .plexmatch", rootId, plexMatch!.Title);
+
+                // Null when AniList gave no answer for the entry: better no data this time than another entry's.
+                return rootId;
             }
 
-            return null;
+            // 2) The series' AniList id.
+            if (stored.HasValue)
+            {
+                return await GetFirstSeasonAniListIdAsync(stored.Value, cancellationToken, seriesTvdbId);
+            }
+
+            // 3) A manual Identify can leave only a MAL/Kitsu/TVDB/IMDb id on the series. Only the series' own ids: a season's
+            // Tvdb/Tmdb id is the id of that season.
+            return await GetRootFromMappingAsync(_animeListMapper.FindByProviderIds(info.SeriesProviderIds), seriesTvdbId, cancellationToken);
+        }
+
+        /// <summary>Pure: whether a .plexmatch entry replaces the AniList entry stored on the series.</summary>
+        internal static bool OverridesStored(PlexMatchData plexMatch, AnimeMapping fromPlexMatch, AnimeMapping? stored)
+        {
+            if (plexMatch.AniListId.HasValue || plexMatch.MalId.HasValue || AnimeListMapper.AreInDifferentSeries(stored, fromPlexMatch))
+            {
+                return true;
+            }
+
+            // A tmdbid also wins over a stored entry that Fribb does not place in the same show.
+            return plexMatch.TmdbId is long tmdb && fromPlexMatch.TmdbSeriesIds.Contains(tmdb)
+                && stored?.TmdbSeriesIds.Contains(tmdb) != true
+                && (stored?.TvdbId == null || stored.TvdbId != fromPlexMatch.TvdbId);
+        }
+
+        private async Task LoadMappingsAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The mapper logs the failure; an earlier set (if any) is still used.
+            }
         }
 
         // The first season of the series' TVDB/TMDb series according to the anime-lists API; AniList's PREQUEL walk only when
@@ -505,15 +467,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             // A spin-off's prequel can be another series (Boruto -> Shippuden -> Naruto). Seasons are counted within the
             // series, so when Fribb files the two under different TVDB series the entry itself is the start.
-            try
-            {
-                await _animeListMapper.LoadAnimeListsAsync();
-            }
-            catch (Exception)
-            {
-                // The mapper logs the failure; an earlier set (if any) is still used.
-            }
-
+            await LoadMappingsAsync(cancellationToken);
             if (_animeListMapper.AreInDifferentSeries(aniListId, root, seriesTvdbId))
             {
                 _logger.LogInformation("AniList {AniListId} belongs to another TVDB series than its first prequel {RootId}; its seasons start from itself", aniListId, root);
@@ -521,15 +475,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             return root;
-        }
-
-        private async Task<int?> ResolveAniListIdFromOtherProviderIdsAsync(SeasonInfo info, CancellationToken cancellationToken = default)
-        {
-            await _animeListMapper.LoadAnimeListsAsync();
-
-            // Only the series' own ids: a season's Tvdb/Tmdb id is the id of that season.
-            var mapping = _animeListMapper.FindByProviderIds(info.SeriesProviderIds);
-            return await GetRootFromMappingAsync(mapping, GetSeriesTvdbId(info), cancellationToken);
         }
 
         private async Task<int?> GetRootFromMappingAsync(AnimeMapping? mapping, long? seriesTvdbId, CancellationToken cancellationToken = default)
@@ -562,11 +507,19 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return null;
         }
 
-        private long? GetSeriesTvdbId(SeasonInfo info)
+        // Only the series' own TVDB id, .plexmatch's first: a season's Tvdb id is the TVDB id of that season.
+        private long? GetSeriesTvdbId(SeasonInfo info, PlexMatchData? plexMatch, AnimeMapping? fromPlexMatch)
         {
+            // The same choice as the series provider's: a file without a tvdbid still names a series through its entry.
+            if (plexMatch != null
+                && long.TryParse(AnimeListMapper.ChooseSeriesIds(plexMatch, fromPlexMatch).Tvdb, NumberStyles.None, CultureInfo.InvariantCulture, out var plexMatchId))
+            {
+                return plexMatchId;
+            }
+
             return info.SeriesProviderIds != null
                 && TryGetValueIgnoreCase(info.SeriesProviderIds, MetadataProvider.Tvdb.ToString(), out var value)
-                && long.TryParse(value, out var id) ? id : null;
+                && long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : null;
         }
 
         private bool TryGetValueIgnoreCase(IDictionary<string, string> dict, string key, out string value)
@@ -603,11 +556,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         private string GetSeasonName(ApiService.AniListSeasonDetail seasonDetail, int seasonNumber, string fallbackName)
         {
-            if (seasonNumber <= 0)
-            {
-                return "Specials";
-            }
-
             if (_config.SeasonTitleFormat == SeasonTitleFormatType.Numbered)
             {
                 return GetLocalizedSeasonNumberName(seasonNumber);
@@ -616,7 +564,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return seasonDetail.TitleEnglish
                 ?? seasonDetail.TitleRomaji
                 ?? seasonDetail.TitleNative
-                ?? (seasonNumber == 0 ? "Specials" : fallbackName);
+                ?? fallbackName;
         }
 
         private bool ShouldUseJikanOverview()
@@ -625,8 +573,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 || _config.SeasonOverviewSource == SeasonOverviewSourceType.PreferJikan;
         }
 
-        private async Task<int?> ResolveSeriesMalIdAsync(SeasonInfo info)
+        private async Task<int?> ResolveSeriesMalIdAsync(SeasonInfo info, PlexMatchData? plexMatch, CancellationToken cancellationToken)
         {
+            if (plexMatch?.MalId is long explicitId && explicitId <= int.MaxValue)
+            {
+                return (int)explicitId;
+            }
+
             if (info.SeriesProviderIds != null &&
                 TryGetValueIgnoreCase(info.SeriesProviderIds, Constants.MalProviderId, out var seriesMal) &&
                 int.TryParse(seriesMal, out var seriesMalId))
@@ -634,55 +587,20 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return seriesMalId;
             }
 
-            // Try mapping via .plexmatch
-            var seasonPath = info.Path ?? string.Empty;
-            var seriesDir = string.IsNullOrWhiteSpace(seasonPath) ? null : Directory.GetParent(seasonPath)?.FullName;
-            if (string.IsNullOrEmpty(seriesDir))
+            if (plexMatch == null)
             {
                 return null;
             }
 
-            var plexMatchPath = Path.Combine(seriesDir, Constants.PlexMatchFileName);
-            if (!File.Exists(plexMatchPath))
-            {
-                return null;
-            }
-
-            try
-            {
-                var content = await File.ReadAllTextAsync(plexMatchPath);
-                var plexData = _plexMatchParser.ParsePlexMatch(content);
-
-                await _animeListMapper.LoadAnimeListsAsync();
-                AnimeMapping? mapping = null;
-                if (!string.IsNullOrEmpty(plexData.TvdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByTvdbId(plexData.TvdbId);
-                }
-
-                if (mapping == null && !string.IsNullOrEmpty(plexData.ImdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByImdbId(plexData.ImdbId);
-                }
-
-                if (mapping?.mal_id.HasValue == true)
-                {
-                    return (int)mapping.mal_id.Value;
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error resolving MAL ID from .plexmatch for season path {Path}", seasonPath);
-            }
-
-            return null;
+            await LoadMappingsAsync(cancellationToken);
+            return (int?)_animeListMapper.FindByPlexMatch(plexMatch)?.mal_id;
         }
 
         private async Task<List<string>> GetSeasonTagsAsync(int aniListSeasonId, CancellationToken cancellationToken = default)
         {
             try
             {
-                await _animeListMapper.LoadAnimeListsAsync();
+                await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
                 var mapping = _animeListMapper.GetMappingByAniListId(aniListSeasonId);
                 var aniDbId = mapping?.anidb_id;
                 if (!aniDbId.HasValue)

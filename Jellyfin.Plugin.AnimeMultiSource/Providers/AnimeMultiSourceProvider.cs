@@ -14,8 +14,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 {
     public class AnimeMultiSourceProvider : IRemoteMetadataProvider<Series, SeriesInfo>, IHasOrder
     {
-        // Run before Jellyfin's core providers (default order 50) for anime libraries.
-        public int Order => 10;
+        // Run before Jellyfin's core providers (its TMDb ones have order 1) in libraries without a saved order.
+        public int Order => -30;
 
         private readonly ILogger<AnimeMultiSourceProvider> _logger;
         private readonly AnimeMultiSourceService _animeService;
@@ -109,7 +109,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 var amsScore = metadata.Tags?.Count ?? 0;
                 if (amsScore > 0)
                 {
-                    result.Item.SetProviderId("AMSScore", amsScore.ToString());
+                    result.Item.SetProviderId(Constants.ScoreProviderId, amsScore.ToString());
                 }
 
                 // Set people
@@ -127,7 +127,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 _logger.LogInformation("=== METADATA PROVIDER COMPLETED CALL #{CallId} ===", callId);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogError(ex, "Error in call #{CallId} for {Name}", callId, info.Name);
             }
@@ -220,7 +220,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 results.AddRange(await _animeService.SeriesIdentifier.SearchAsync(searchInfo, Plugin.GetConfigurationSafe(_logger), cancellationToken));
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }

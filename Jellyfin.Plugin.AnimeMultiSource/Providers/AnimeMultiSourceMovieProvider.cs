@@ -84,7 +84,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 var tagCount = metadata.Tags?.Count ?? 0;
                 if (tagCount > 0)
                 {
-                    movie.SetProviderId("AMSScore", tagCount.ToString());
+                    movie.SetProviderId(Constants.ScoreProviderId, tagCount.ToString());
                 }
 
                 SetProviderIds(movie, metadata);
@@ -97,7 +97,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 result.Item = movie;
                 result.HasMetadata = true;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
@@ -137,7 +137,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             try
             {
                 // A typed AniDB id is answered from the Fribb mapping, with or without the anime-lists API.
-                var byAniDb = await _animeService.MovieIdentifier.FindByAniDbIdAsync(searchInfo.ProviderIds);
+                var byAniDb = await _animeService.MovieIdentifier.FindByAniDbIdAsync(searchInfo.ProviderIds, cancellationToken);
                 if (byAniDb != null)
                 {
                     var found = new RemoteSearchResult
@@ -189,7 +189,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return result;
                 }).ToList();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
@@ -202,7 +202,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
         {
-            throw new NotImplementedException();
+            return ImageHttpClient.GetAsync(url, cancellationToken);
         }
     }
 }

@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      packages:
+        patterns: ["*"]
+    ignore:
+      # The plugin is built against the oldest Jellyfin 12 it supports, and with the libraries of that server.
+      - dependency-name: "Jellyfin.*"
+      - dependency-name: "Microsoft.Extensions.*"

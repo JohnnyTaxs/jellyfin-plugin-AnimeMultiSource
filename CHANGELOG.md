@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.2.0 - 2026-12-26
+- Specials (season 0) only get their name: they no longer take one special's dates, rating, genres, studios, people and tags. Values an earlier version wrote stay until a "Replace all metadata" refresh.
+- A corrected `.plexmatch` wins over the ids stored on the series for its seasons too, and its `tmdbid` now really wins over conflicting TVDB/IMDb ids.
+- At the same place in a season, a TV entry is chosen before a film or OVA. AniList's sequel links, the last resort, no longer lead into side stories or count a short film as a season.
+- Movies keep their AniDB, TMDb and IMDb ids after the first refresh with the anime-lists API off, so their tags come from AniDB again; a Kitsu, AniDB or TMDb id of a TV entry no longer identifies a movie.
+- Series no longer get a TMDb movie id, and an episode's own TMDb, MAL or Kitsu id is no longer taken for its show's.
+- Upcoming episodes: a number in the title ("Mob Psycho 100", "Kaiju No. 8") is not read as the season, the second half of a season continues its episode numbers, a special with the same number no longer hides an episode, and AnimeSchedule errors are logged and pause the requests.
+- Episode titles and overviews fall back to English each on its own when TVDB's translation is incomplete.
+- "MAL (Jikan) only" season overviews no longer fall back to AniList.
+- AniList requests for series are retried when it asks to slow down, as for movies; cancelling a refresh stops the remaining requests and is no longer logged as an error.
+- Artwork without a language is marked as such, the "Artwork Languages" setting is readable while typing, and changes to the movie artwork settings or to the anime-lists API apply without a restart.
+- The plugin's series, season and episode providers come before Jellyfin's TMDb ones in libraries without a saved order.
+- Image downloads only follow redirects to the allowed image hosts.
+
 ## 1.3.1.0 - 2026-12-26
 - Series without a `.plexmatch` are identified again from the TVDB, TMDb, IMDb or Kitsu id Jellyfin stored on them, with the anime-lists API off too.
 - Spin-offs that have their own TVDB series (Boruto, Naruto Shippuden) keep their own seasons and ids instead of taking the parent show's, also with a `.plexmatch` that only has an `anilistid`.
