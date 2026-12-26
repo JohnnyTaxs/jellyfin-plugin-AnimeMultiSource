@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -30,7 +31,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(30);
         private static readonly Regex EpisodeText = new(@"^\s*Episode\s+(\d+)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly ConcurrentDictionary<long, StillList> Cache = new();
-        private static long _notBeforeTicks;
+        private static readonly object RetryLock = new();
+        private static DateTimeOffset _notBefore = DateTimeOffset.MinValue;
 
         /// <summary>The still of one episode, or null when Jikan has none, is paused or fails.</summary>
         public static async Task<string?> GetImageUrlAsync(HttpClient httpClient, ILogger logger, long malId, int episodeNumber, CancellationToken cancellationToken)
@@ -97,19 +99,22 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         {
             if (Cache.Count >= MaxCacheEntries)
             {
-                Cache.Clear();
+                // An anime whose pages are being read keeps its entry, and with it its gate.
+                foreach (var idle in Cache.Where(pair => pair.Value.Gate.CurrentCount > 0).Select(pair => pair.Key).ToList())
+                {
+                    Cache.TryRemove(idle, out _);
+                }
             }
 
             return Cache.AddOrUpdate(malId, _ => new StillList(), (_, list) => list.IsExpired ? new StillList() : list);
         }
 
-        // False when the page could not be read. The caller holds the list's gate.
-        private static async Task<bool> FetchNextPageAsync(HttpClient httpClient, ILogger logger, long malId, StillList list, CancellationToken cancellationToken)
+        // Takes a slot of Jikan's rate limit. False when Jikan is paused, or asked for a longer wait than a refresh should take.
+        // Everything is checked again after each wait: another anime's request may have been refused meanwhile.
+        private static async Task<bool> WaitForTurnAsync(ILogger logger, string context, CancellationToken cancellationToken)
         {
-            var page = list.NextPage;
-            var context = $"episode images of MAL {malId}, page {page}";
-
-            for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+            var hasSlot = false;
+            while (true)
             {
                 if (ApiService.IsJikanPaused)
                 {
@@ -117,8 +122,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return false;
                 }
 
-                // Jikan's Retry-After holds for every anime. A long one is not waited for: the lookup gives up until it has passed.
-                var wait = new DateTimeOffset(Interlocked.Read(ref _notBeforeTicks), TimeSpan.Zero) - DateTimeOffset.UtcNow;
+                var wait = GetRemainingWait();
                 if (wait > MaxRetryWait)
                 {
                     logger.LogDebug("Skipping Jikan {Context}: rate limited for another {Seconds:F0} s", context, wait.TotalSeconds);
@@ -129,8 +133,49 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 {
                     await Task.Delay(wait, cancellationToken).ConfigureAwait(false);
                 }
+                else if (hasSlot)
+                {
+                    return true;
+                }
 
                 await ApiService.EnforceJikanRateLimitAsync(cancellationToken).ConfigureAwait(false);
+                hasSlot = true;
+            }
+        }
+
+        private static TimeSpan GetRemainingWait()
+        {
+            lock (RetryLock)
+            {
+                return _notBefore - DateTimeOffset.UtcNow;
+            }
+        }
+
+        // Jikan's Retry-After holds for every anime; a shorter one never cuts a longer one short.
+        private static void PostponeRequests(DateTimeOffset until)
+        {
+            lock (RetryLock)
+            {
+                if (until > _notBefore)
+                {
+                    _notBefore = until;
+                }
+            }
+        }
+
+        // False when the page could not be read. The caller holds the list's gate.
+        private static async Task<bool> FetchNextPageAsync(HttpClient httpClient, ILogger logger, long malId, StillList list, CancellationToken cancellationToken)
+        {
+            var page = list.NextPage;
+            var context = $"episode images of MAL {malId}, page {page}";
+
+            for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+            {
+                if (!await WaitForTurnAsync(logger, context, cancellationToken).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
                 try
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -160,7 +205,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     }
 
                     var retryAfter = ApiService.GetRetryAfterDelay(response, TimeSpan.FromSeconds(5 * attempt));
-                    Interlocked.Exchange(ref _notBeforeTicks, Math.Max(Interlocked.Read(ref _notBeforeTicks), (DateTimeOffset.UtcNow + retryAfter).UtcTicks));
+                    PostponeRequests(DateTimeOffset.UtcNow + retryAfter);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
