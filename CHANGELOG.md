@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1.0 - 2026-12-26
 - Series without a `.plexmatch` are identified again from the TVDB, TMDb, IMDb or Kitsu id Jellyfin stored on them, with the anime-lists API off too.
 - Spin-offs that have their own TVDB series (Boruto, Naruto Shippuden) keep their own seasons and ids instead of taking the parent show's, also with a `.plexmatch` that only has an `anilistid`.
 - Slow or failing sources: an AniList timeout no longer aborts the refresh of a season or episode, a failed AniList answer is no longer remembered as the show's first season, seasons are left alone while the Fribb list was never loaded, and TVDB or Fanart.tv being down no longer costs the other pictures.
