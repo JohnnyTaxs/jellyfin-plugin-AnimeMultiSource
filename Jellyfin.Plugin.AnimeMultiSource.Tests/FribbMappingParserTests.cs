@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using Jellyfin.Plugin.AnimeMultiSource.Providers;
@@ -62,30 +63,22 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
 
         [Theory]
-        [InlineData("123", 123L)]
-        [InlineData("\"456\"", 456L)]
-        [InlineData("[789, 1]", 789L)]
-        [InlineData("{ \"movie\": [372058] }", 372058L)]
-        [InlineData("{ \"tv\": 1429 }", 1429L)]
-        [InlineData("{ \"tv\": [1429], \"movie\": [5] }", 1429L)]
-        [InlineData("{ \"tv\": [], \"movie\": 7 }", 7L)]
-        [InlineData("\"abc\"", null)]
-        [InlineData("{ \"tv\": [] }", null)]
-        [InlineData("null", null)]
-        public void TmdbIdFormsAreRead(string tmdbJson, long? expected)
+        [InlineData("123", 123L, null)]
+        [InlineData("\"456\"", 456L, null)]
+        [InlineData("[789, 1]", 789L, null)]
+        [InlineData("{ \"movie\": [372058] }", null, 372058L)]
+        [InlineData("{ \"tv\": 1429 }", 1429L, null)]
+        [InlineData("{ \"tv\": [1429], \"movie\": [5] }", 1429L, 5L)]
+        [InlineData("{ \"tv\": [], \"movie\": 7 }", null, 7L)]
+        [InlineData("\"abc\"", null, null)]
+        [InlineData("null", null, null)]
+        public void TmdbIdFormsAreRead(string tmdbJson, long? series, long? movie)
         {
             var mapping = Assert.Single(Parse($$"""[ { "anilist_id": 1, "themoviedb_id": {{tmdbJson}} } ]"""));
 
             // Read after ParseMappings disposed its JsonDocument: the element must have been cloned.
-            Assert.Equal(expected, mapping.PreferredTmdbId);
-        }
-
-        [Fact]
-        public void MissingTmdbIdIsNull()
-        {
-            var mapping = Assert.Single(Parse("""[ { "anilist_id": 1 } ]"""));
-
-            Assert.Null(mapping.PreferredTmdbId);
+            Assert.Equal(series, mapping.TmdbSeriesIds.Select(id => (long?)id).FirstOrDefault());
+            Assert.Equal(movie, mapping.TmdbMovieIds.Select(id => (long?)id).FirstOrDefault());
         }
 
         [Theory]

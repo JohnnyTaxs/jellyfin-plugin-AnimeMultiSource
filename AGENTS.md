@@ -88,15 +88,19 @@ Use four-part versions: `MAJOR.MINOR.PATCH.BUILD` (for example `1.1.0.4`). Do no
 
 The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <version>`) is the single changelog source: the GitHub release notes, the `changelog` of the version in `manifest.json` (what Jellyfin's catalog shows on the plugin page), and `meta.json`. Write it for a reader of that page. A missing section fails the Build workflow (`create-meta-json.sh`) and the release. Do not manually edit `manifest.json` unless recovering a failed release.
 
+### Dependencies
+
+- Workflows use actions by commit SHA, with the version in a comment; Dependabot (`.github/dependabot.yml`) proposes updates monthly. It ignores `Jellyfin.*` and `Microsoft.Extensions.*`: those follow the server version the plugin supports.
+
 ### Provider behavior
 
-- `.plexmatch` is authoritative when present. Explicit `anilistid`/`malid`/`tmdbid` hints override conflicting TVDB/IMDb/TMDB hints.
+- `.plexmatch` is authoritative when present. Explicit `anilistid`/`malid`/`tmdbid` hints, in that order, override conflicting TVDB/IMDb hints and the ids stored on the series. `AnimeListMapper.FindByPlexMatch` is the only place that decides this.
 - Manual Identify without `.plexmatch` must keep working by resolving IDs Jellyfin stored on the series.
 - Episode stills order is TVDB → Jikan/MAL → Kitsu → TMDB. Keep the standalone Jikan provider working.
 - TMDB accepts either a v3 API key or a v4 Read Access Token. Tokens beginning with `eyJ` must use `Authorization: Bearer`; v3 keys use `api_key`.
 - Season metadata must use the selected season's own IDs, not blindly reuse the season-1 root.
 - `SeasonEntryResolver` places a season (1+) in this order: the anime-lists API when enabled; then Fribb's mapping (rows with the series' TVDB id and `season.tvdb` = the season, smallest `episode_offset` first, only when those rows include the series' AniList id); AniList's sequel chain last. The chain loops on spin-offs (Tensura Nikki) and drifts by one where AniList splits a TVDB season into cours, so it must stay the last resort. Use the series' TVDB id only (`SeriesProviderIds`), never a season's or episode's own `Tvdb` id.
-- Specials/Season 0 must not inherit one OVA's title, overview, or IDs for the whole season.
+- Specials/Season 0 only gets its name: nothing (title, overview, dates, rating, genres, people, tags, IDs) comes from one OVA.
 - A series' seasons start from AniList's first prequel only when Fribb files both under the same TVDB series (`AreInDifferentSeries`); otherwise from the series' own entry. A year that is not written in `.plexmatch` (Jellyfin's may be a leftover) never moves a series to an entry of another TVDB series either. Identify a series only by the series' ids (`FindByProviderIds`), never by a season's or episode's.
 - While Fribb's list was never loaded (`HasMappings` false) a season with a TVDB id is not placed: AniList's chain would write guessed ids.
 - Jikan stills come from `/anime/{id}/videos/episodes` (`JikanEpisodeImageLookup`); a single episode's endpoint has no images. Pages are read only until the episode is found.
@@ -112,7 +116,7 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
   - AniDB: serialized requests, daily soft cap, slow mode, ban detection.
   - Jikan: spacing, retry-after handling, 15-second timeout, 10-minute pause after repeated failures.
   - TMDB: conservative spacing and HTTP 429 retries.
-- Only return image URLs that pass `ImageUrlValidator`; do not add arbitrary remote image hosts.
+- Only return image URLs that pass `ImageUrlValidator`; do not add arbitrary remote image hosts. Download images only through `ImageHttpClient`, which checks each redirect too.
 - Preserve TVDB continuation-host validation and incomplete-list handling.
 - AniList caches are 30 days. AniDB answers are fresh for 5 days (the tag-refresh task's 7-day stage relies on that) and empty-tag answers for 24 h; the persistent file keeps entries up to 30 days, and an expired AniDB entry is the fallback while AniDB is paused or failing. Caps are:
   - AniList media/season/root: 5,000 each.

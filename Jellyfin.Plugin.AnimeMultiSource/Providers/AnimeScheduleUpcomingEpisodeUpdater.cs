@@ -133,7 +133,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 // Trusting route-parsing here would misfile every such show's episodes back into
                 // Season 1 forever. The folder Jellyfin already has is ground truth; only a
                 // genuinely new, not-yet-foldered season (below) needs a guessed number at all.
-                if (await TryApplyCandidateAsync(series, scheduleClient, config, currentAniListId, existingSeason))
+                if (await TryApplyCandidateAsync(series, scheduleClient, config, currentAniListId, existingSeason, null, cancellationToken))
                 {
                     return;
                 }
@@ -154,7 +154,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 var confirmedNextAniListId = currentSeasonDetail?.SequelAniListId;
 
                 if (confirmedNextAniListId.HasValue &&
-                    await TryApplyCandidateAsync(series, scheduleClient, config, confirmedNextAniListId.Value, knownSeason: null))
+                    await TryApplyCandidateAsync(series, scheduleClient, config, confirmedNextAniListId.Value, null, existingSeason?.IndexNumber ?? 1, cancellationToken))
                 {
                     return;
                 }
@@ -176,27 +176,30 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // lookups) if this candidate has nothing upcoming, so the caller can move on to the next one.
         // knownSeason: pass the season Jellyfin already has folder evidence for to attach directly
         // to it (ground truth); pass null to derive the season number from AnimeSchedule's route
-        // instead (only safe when there's no local evidence yet - see ParseSeasonNumberFromRoute).
+        // instead (only safe when there's no local evidence yet - see ChooseSeasonNumber).
         private async Task<bool> TryApplyCandidateAsync(
             Series series,
             AnimeScheduleClient scheduleClient,
             Configuration.PluginConfiguration config,
             long aniListId,
-            Season? knownSeason)
+            Season? knownSeason,
+            int? previousSeason,
+            CancellationToken cancellationToken)
         {
-            var route = await scheduleClient.GetRouteByAniListIdAsync(aniListId);
+            var route = await scheduleClient.GetRouteByAniListIdAsync(aniListId, cancellationToken);
             if (string.IsNullOrEmpty(route))
             {
                 return false;
             }
 
-            var entries = await GetUpcomingEntriesAsync(scheduleClient, route, config.AnimeScheduleMode);
+            var entries = await GetUpcomingEntriesAsync(scheduleClient, route, config.AnimeScheduleMode, cancellationToken);
             if (entries.Count == 0)
             {
                 return false;
             }
 
-            var season = knownSeason ?? await GetOrCreateSeasonAsync(series, ParseSeasonNumberFromRoute(route), aniListId);
+            var season = knownSeason
+                ?? await GetOrCreateSeasonAsync(series, ChooseSeasonNumber(route, await GetFribbSeasonAsync(series, aniListId, cancellationToken), previousSeason), aniListId);
 
             var now = DateTime.UtcNow;
             foreach (var entry in entries)
@@ -221,19 +224,55 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // AnimeSchedule's own route naming already encodes the real season number directly, so
         // deriving it from there instead sidesteps the hop-counting mismatch entirely. Route naming
         // isn't fully consistent across shows though - Re:Zero uses a bare "...-4", but "Trapped in
-        // a Dating Sim" season 2 uses "...-2nd-season" - so both trailing styles are handled; no
-        // trailing season marker at all means the base/first season.
-        private static int ParseSeasonNumberFromRoute(string route)
+        // a Dating Sim" season 2 uses "...-2nd-season" - so both trailing styles are handled. A bare
+        // number can also belong to the title ("mob-psycho-100", "kaiju-no-8"): it only counts when
+        // it is the season after (or the same as) the one before it. Fribb's own season comes first.
+        /// <summary>Pure: the season an AnimeSchedule entry belongs to.</summary>
+        internal static int ChooseSeasonNumber(string route, int? fribbSeason, int? previousSeason)
         {
-            var withoutPartSuffix = Regex.Replace(route, "-part-\\d+$", string.Empty, RegexOptions.IgnoreCase);
-            var match = Regex.Match(withoutPartSuffix, "-(\\d+)(?:st|nd|rd|th)?(?:-season)?$", RegexOptions.IgnoreCase);
-            return match.Success ? int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) : 1;
+            if (fribbSeason > 0 && fribbSeason >= (previousSeason ?? 0))
+            {
+                return fribbSeason.Value;
+            }
+
+            var isPart = Regex.IsMatch(route, "-part-\\d+$", RegexOptions.IgnoreCase);
+            var withoutPart = Regex.Replace(route, "-part-\\d+$", string.Empty, RegexOptions.IgnoreCase);
+            var match = Regex.Match(withoutPart, "-(\\d{1,3})(st|nd|rd|th)?(-season)?$|-season-(\\d{1,3})$", RegexOptions.IgnoreCase);
+            if (match.Success)
+            {
+                var number = int.Parse(match.Groups[1].Success ? match.Groups[1].Value : match.Groups[4].Value, CultureInfo.InvariantCulture);
+                var named = match.Groups[2].Success || match.Groups[3].Success || match.Groups[4].Success;
+                if (number > 0 && (named || (previousSeason is int before && (number == before || number == before + 1))))
+                {
+                    return number;
+                }
+            }
+
+            // No usable number: the first season, or the one after the season before it ("Part 2" stays in the same one).
+            return previousSeason is int previous ? (isPart ? previous : previous + 1) : 1;
+        }
+
+        // The TVDB season Fribb gives the entry, when it files the entry under this series.
+        private async Task<int?> GetFribbSeasonAsync(Series series, long aniListId, CancellationToken cancellationToken)
+        {
+            var mapper = new AnimeListMapper(Http, _logger);
+            try
+            {
+                await mapper.LoadAnimeListsAsync(cancellationToken);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The mapper logs the failure; an earlier set (if any) is still used.
+            }
+
+            var mapping = mapper.GetMappingByAniListId(aniListId);
+            return mapping?.TvdbId?.ToString(CultureInfo.InvariantCulture) == series.GetProviderId(MetadataProvider.Tvdb) ? mapping?.TvdbSeason : null;
         }
 
         // Combined = prefer the dub timetable entry per episode number; fall back to sub only
         // for episode numbers that have no dub entry yet.
         private static async Task<List<AnimeScheduleClient.TimetableEntry>> GetUpcomingEntriesAsync(
-            AnimeScheduleClient client, string route, AnimeScheduleModeType mode)
+            AnimeScheduleClient client, string route, AnimeScheduleModeType mode, CancellationToken cancellationToken)
         {
             var now = DateTime.UtcNow;
             var weeks = Enumerable.Range(0, LookaheadWeeks)
@@ -248,7 +287,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 if (mode != AnimeScheduleModeType.Sub)
                 {
-                    var dubEntries = await client.GetTimetableAsync("dub", week, year);
+                    var dubEntries = await client.GetTimetableAsync("dub", week, year, cancellationToken);
                     foreach (var entry in dubEntries.Where(x => x.EpisodeNumber.HasValue && string.Equals(x.Route, route, StringComparison.OrdinalIgnoreCase)))
                     {
                         byEpisodeNumber[entry.EpisodeNumber!.Value] = entry;
@@ -257,7 +296,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 if (mode != AnimeScheduleModeType.Dub)
                 {
-                    var subEntries = await client.GetTimetableAsync("sub", week, year);
+                    var subEntries = await client.GetTimetableAsync("sub", week, year, cancellationToken);
                     foreach (var entry in subEntries.Where(x => x.EpisodeNumber.HasValue && string.Equals(x.Route, route, StringComparison.OrdinalIgnoreCase)))
                     {
                         if (mode == AnimeScheduleModeType.Sub || !byEpisodeNumber.ContainsKey(entry.EpisodeNumber!.Value))
@@ -342,7 +381,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // real query (the same one jellyfin-plugin-tvdb uses for this exact lookup). Using
             // .Children here was creating a second, duplicate "TBA" virtual episode right next to a
             // real, already-named one whenever .Children came back empty.
-            var existing = season.GetEpisodes().OfType<Episode>().FirstOrDefault(e => e.IndexNumber == episodeNumber);
+            var existing = season.GetEpisodes().OfType<Episode>()
+                // With "display specials within seasons" on, a special with the same number is in this list too.
+                .FirstOrDefault(e => e.IndexNumber == episodeNumber && (e.ParentIndexNumber == null || e.ParentIndexNumber == season.IndexNumber));
             if (existing != null)
             {
                 if (!existing.IsVirtualItem || existing.PremiereDate == premiereDateUtc)

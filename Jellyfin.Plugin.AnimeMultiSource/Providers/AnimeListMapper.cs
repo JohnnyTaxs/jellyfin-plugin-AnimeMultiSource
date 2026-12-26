@@ -18,6 +18,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static Dictionary<string, AnimeMapping> _mappingsByTvdb = new();
         private static Dictionary<string, AnimeMapping> _mappingsByImdb = new();
         private static Dictionary<long, AnimeMapping> _mappingsByAniList = new();
+        private static HashSet<long> _sharedAniListIds = new();
         private static Dictionary<long, AnimeMapping> _mappingsByMal = new();
         private static Dictionary<long, AnimeMapping> _mappingsByKitsu = new();
         private static Dictionary<long, AnimeMapping> _mappingsByTmdb = new();
@@ -39,6 +40,19 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             PropertyNameCaseInsensitive = true
         };
 
+        private static readonly AnimeMapping[] ManualMappings =
+        {
+            // Fribb missing TVDB/IMDb: True Beauty (2024)
+            new AnimeMapping
+            {
+                tvdb_id = 442363,
+                imdb_id = ["tt33054444"],
+                anilist_id = 152184,
+                mal_id = 57192,
+                type = "ONA"
+            }
+        };
+
         public AnimeListMapper(HttpClient httpClient, ILogger logger)
         {
             _httpClient = httpClient;
@@ -48,7 +62,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         /// <summary>False until Fribb's list was loaded once: "no row" then means "not known", not "Fribb has none".</summary>
         public bool HasMappings => _lastUpdated != DateTime.MinValue;
 
-        public async Task LoadAnimeListsAsync()
+        public async Task LoadAnimeListsAsync(CancellationToken cancellationToken = default)
         {
             if (DateTime.UtcNow - _lastUpdated < CacheDuration)
             {
@@ -61,7 +75,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return;
             }
 
-            await LoadLock.WaitAsync();
+            await LoadLock.WaitAsync(cancellationToken);
             try
             {
                 if (DateTime.UtcNow - _lastUpdated < CacheDuration)
@@ -78,21 +92,18 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 _logger.LogInformation("Loading anime lists from Fribb...");
 
-                using var timeout = new CancellationTokenSource(DownloadTimeout);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(DownloadTimeout);
                 using var response = await _httpClient.GetAsync(Constants.FribbAnimeListsUrl, timeout.Token);
                 response.EnsureSuccessStatusCode();
                 var json = await response.Content.ReadAsStringAsync(timeout.Token);
                 var mappings = ParseMappings(json, "Fribb anime list");
 
                 // A truncated or badly-shaped download must not replace a good in-memory set.
-                if (mappings.Count < MinimumFribbMappings)
+                var usable = CountUsable(mappings);
+                if (!IsCompleteDownload(usable, _lastMappingCount))
                 {
-                    throw new InvalidOperationException($"Fribb anime list had only {mappings.Count} usable mappings; keeping the previous mapping set.");
-                }
-
-                if (_lastMappingCount >= MinimumFribbMappings && mappings.Count < _lastMappingCount / 2)
-                {
-                    throw new InvalidOperationException($"Fribb anime list shrank from {_lastMappingCount} to {mappings.Count} mappings; keeping the previous mapping set.");
+                    throw new InvalidOperationException($"Fribb anime list had only {usable} usable mappings (previously {_lastMappingCount}); keeping the previous mapping set.");
                 }
 
                 // Handle duplicates by taking the first occurrence
@@ -137,7 +148,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     .GroupBy(x => x.TvdbId!.Value)
                     .ToDictionary(g => g.Key, g => g.ToArray());
 
-                await BackfillFromOfflineDatabaseAsync(mappingsByAniList);
+                await BackfillFromOfflineDatabaseAsync(mappingsByAniList, cancellationToken);
 
                 // Built after the backfill, which fills in missing Kitsu ids.
                 var mappingsByKitsu = mappings
@@ -174,15 +185,26 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 _mappingsByTvdb = mappingsByTvdb;
                 _mappingsByImdb = mappingsByImdb;
                 _mappingsByAniList = mappingsByAniList;
+                _sharedAniListIds = mappings
+                    .Where(x => x.anilist_id.HasValue)
+                    .GroupBy(x => x.anilist_id!.Value)
+                    .Where(g => g.Count() > 1)
+                    .Select(g => g.Key)
+                    .ToHashSet();
                 _mappingsByMal = mappingsByMal;
                 _mappingsByKitsu = mappingsByKitsu;
                 _mappingsByTmdb = mappingsByTmdb;
-                _lastMappingCount = mappings.Count;
+                _lastMappingCount = usable;
                 _lastUpdated = DateTime.UtcNow;
                 _lastFailure = DateTimeOffset.MinValue;
 
                 _logger.LogInformation("Loaded {Count} anime mappings with {TvdbCount} TVDB entries and {ImdbCount} IMDb entries",
                     mappings.Count, _mappingsByTvdb.Count, _mappingsByImdb.Count);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The caller gave up; that says nothing about Fribb, so the next caller tries again at once.
+                throw;
             }
             catch (OperationCanceledException ex)
             {
@@ -202,6 +224,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 LoadLock.Release();
             }
         }
+
+        /// <summary>Pure: the rows that name an AniList or MAL entry; a row without either is of no use here.</summary>
+        internal static int CountUsable(IEnumerable<AnimeMapping> mappings) =>
+            mappings.Count(m => m.anilist_id.HasValue || m.mal_id.HasValue);
+
+        /// <summary>Pure: at least 1,000 usable rows, and at least half of the last good download's.</summary>
+        internal static bool IsCompleteDownload(int usable, int previous) =>
+            usable >= MinimumFribbMappings && usable * 2L >= previous;
 
         internal List<AnimeMapping> ParseMappings(string json, string sourceName)
         {
@@ -265,11 +295,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // it hasn't cross-referenced yet. Backfill those specific gaps (never overwrite what
         // Fribb already has) from Fribb's own copy of manami-project/anime-offline-database,
         // which shares this exact schema.
-        private async Task BackfillFromOfflineDatabaseAsync(Dictionary<long, AnimeMapping> mappingsByAniList)
+        private async Task BackfillFromOfflineDatabaseAsync(Dictionary<long, AnimeMapping> mappingsByAniList, CancellationToken cancellationToken)
         {
             try
             {
-                using var timeout = new CancellationTokenSource(DownloadTimeout);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(DownloadTimeout);
                 using var response = await _httpClient.GetAsync(Constants.AnimeOfflineDatabaseUrl, timeout.Token);
                 response.EnsureSuccessStatusCode();
                 var json = await response.Content.ReadAsStringAsync(timeout.Token);
@@ -316,7 +347,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 _logger.LogInformation("Backfilled {Count} anime mappings from anime-offline-database", backfilled);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 // Purely supplemental; Fribb's list alone is enough to keep working.
                 _logger.LogWarning(ex, "Failed to load anime-offline-database backfill; continuing with Fribb data only");
@@ -325,12 +356,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public AnimeMapping? GetMappingByTvdbId(string tvdbId)
         {
-            return _mappingsByTvdb.TryGetValue(tvdbId, out var mapping) ? mapping : null;
+            return ManualMappings.FirstOrDefault(m => m.TvdbId?.ToString(CultureInfo.InvariantCulture) == tvdbId)
+                ?? (_mappingsByTvdb.TryGetValue(tvdbId, out var mapping) ? mapping : null);
         }
 
         public AnimeMapping? GetMappingByImdbId(string imdbId)
         {
-            return _mappingsByImdb.TryGetValue(imdbId, out var mapping) ? mapping : null;
+            return ManualMappings.FirstOrDefault(m => m.imdb_id.Contains(imdbId, StringComparer.OrdinalIgnoreCase))
+                ?? (_mappingsByImdb.TryGetValue(imdbId, out var mapping) ? mapping : null);
         }
 
         public AnimeMapping? GetMappingByAniListId(long aniListId)
@@ -373,6 +406,57 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 ?? (Number("Tmdb") is long tmdb ? GetMappingByTmdbId(tmdb) : null)
                 ?? (Number("Tvdb") is long tvdb ? GetMappingByTvdbId(tvdb.ToString(CultureInfo.InvariantCulture)) : null)
                 ?? (Text("Imdb") is { Length: > 0 } imdb ? GetMappingByImdbId(imdb) : null);
+        }
+
+        /// <summary>
+        /// The entry a .plexmatch file names. Its anilistid, malid and tmdbid are set by hand and win over the TVDB/IMDb ids
+        /// Sonarr writes; an AniList or MAL id Fribb does not know still counts. Null when the file names no known entry.
+        /// </summary>
+        public AnimeMapping? FindByPlexMatch(PlexMatchData data)
+        {
+            if (data.AniListId is long aniList)
+            {
+                return GetMappingByAniListId(aniList) ?? new AnimeMapping { anilist_id = aniList };
+            }
+
+            if (data.MalId is long mal)
+            {
+                return GetMappingByMalId(mal) ?? new AnimeMapping { mal_id = mal };
+            }
+
+            return ChooseByTmdb(
+                data.TmdbId is long tmdb ? GetMappingByTmdbId(tmdb) : null,
+                (string.IsNullOrWhiteSpace(data.TvdbId) ? null : GetMappingByTvdbId(data.TvdbId))
+                    ?? (string.IsNullOrWhiteSpace(data.ImdbId) ? null : GetMappingByImdbId(data.ImdbId)),
+                data.TmdbId);
+        }
+
+        /// <summary>Pure: the entry of a tmdbid, unless the TVDB/IMDb entry is of the same show: then that one is as good.</summary>
+        internal static AnimeMapping? ChooseByTmdb(AnimeMapping? byTmdb, AnimeMapping? byTvdbOrImdb, long? tmdbId)
+        {
+            var sameShow = byTmdb != null && byTvdbOrImdb != null
+                && ((tmdbId is long id && byTvdbOrImdb.TmdbSeriesIds.Contains(id))
+                    || (byTmdb.TvdbId.HasValue && byTmdb.TvdbId == byTvdbOrImdb.TvdbId));
+            return sameShow ? byTvdbOrImdb : byTmdb ?? byTvdbOrImdb;
+        }
+
+        /// <summary>
+        /// The entry with this MAL id (each film has its own), else the only one with this AniList id. Null when Fribb files
+        /// them under different entries, or several films under one AniList entry.
+        /// </summary>
+        public AnimeMapping? FindFilm(long? aniListId, long? malId)
+        {
+            var mapping = malId is long mal ? GetMappingByMalId(mal) : null;
+            if (mapping == null && aniListId is long id && !_sharedAniListIds.Contains(id))
+            {
+                mapping = GetMappingByAniListId(id);
+                if (malId.HasValue && mapping?.mal_id != null)
+                {
+                    return null;
+                }
+            }
+
+            return aniListId.HasValue && mapping?.anilist_id != null && mapping.anilist_id != aniListId ? null : mapping;
         }
 
         /// <summary>The only entry Fribb gives this TMDb movie id (never a TMDb TV id), or null when none or several do.</summary>
@@ -425,7 +509,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         /// <summary>
         /// Pure: among the rows of one TVDB series, the entry that starts season <paramref name="seasonNumber"/>. When
         /// AniList splits a TVDB season into several entries (Mushoku Tensei II and its Part 2), the one with the smallest
-        /// episode offset owns the season, as with the anime-lists API. The rows must include
+        /// episode offset owns the season, as with the anime-lists API; at the same offset a TV entry wins over a film or OVA. The rows must include
         /// <paramref name="seriesAniListId"/>: a series identified by an AniList id (a .plexmatch hint) that Fribb files
         /// under another TVDB series is not placed from that series' layout. Season 0 holds unrelated specials and is never
         /// placed here.
@@ -446,6 +530,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return rows
                 .Where(m => m.anilist_id.HasValue && m.TvdbSeason == seasonNumber)
                 .OrderBy(m => m.TvdbEpisodeOffset)
+                .ThenBy(m => GetTypePriority(m.type))
                 .ThenBy(m => m.anilist_id)
                 .FirstOrDefault();
         }
@@ -458,7 +543,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 .First();
         }
 
-        private int GetTypePriority(string? type)
+        private static int GetTypePriority(string? type)
         {
             if (string.IsNullOrWhiteSpace(type))
             {
@@ -502,44 +587,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         [JsonPropertyName("themoviedb_id")]
         public JsonElement? themoviedb_id { get; set; }
-
-        [JsonIgnore]
-        public long? PreferredTmdbId
-        {
-            get
-            {
-                if (themoviedb_id == null)
-                    return null;
-
-                var value = themoviedb_id.Value;
-
-                if (value.ValueKind == JsonValueKind.Object)
-                {
-                    if (value.TryGetProperty("tv", out var tv))
-
-                    {
-                        var tvId = ReadTmdbIds(tv).FirstOrDefault();
-                        if (tvId > 0)
-                        {
-                            return tvId;
-                        }
-                    }
-
-                    if (value.TryGetProperty("movie", out var movie))
-                    {
-                        var movieId = ReadTmdbIds(movie).FirstOrDefault();
-                        if (movieId > 0)
-                        {
-                            return movieId;
-                        }
-                    }
-
-                    return null;
-                }
-
-                return ReadTmdbIds(value).FirstOrDefault() is var id && id > 0 ? id : null;
-            }
-        }
 
         /// <summary>
         /// The TMDb movie ids of the entry: only Fribb's {"movie": ...} form. A bare number does not say whether it is a

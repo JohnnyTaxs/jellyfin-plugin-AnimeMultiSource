@@ -15,8 +15,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 {
     public class JikanEpisodeImageProvider : IRemoteImageProvider, IHasOrder
     {
-        // Run before Jellyfin's core providers (default order 50) for anime libraries.
-        public int Order => 15;
+        // Run before Jellyfin's core providers (its TMDb ones have order 1) in libraries without a saved order.
+        public int Order => -25;
 
         private readonly ILogger<JikanEpisodeImageProvider> _logger;
         private readonly HttpClient _httpClient;
@@ -90,12 +90,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
         {
-            if (!ImageUrlValidator.IsAllowed(url))
-            {
-                return Task.FromResult(ImageHttpClient.BadRequest());
-            }
-
-            return _httpClient.GetAsync(url, cancellationToken);
+            return ImageHttpClient.GetAsync(url, cancellationToken);
         }
 
         private static int? GetMalId(Episode episode)
@@ -111,8 +106,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return null;
             }
 
-            var malId = episode.Series?.GetProviderId(Constants.MalProviderId)
-                ?? episode.GetProviderId(Constants.MalProviderId);
+            var malId = episode.Series?.GetProviderId(Constants.MalProviderId);
             return int.TryParse(malId, out var parsedMalId) ? parsedMalId : null;
         }
     }

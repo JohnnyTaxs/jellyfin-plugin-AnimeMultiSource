@@ -196,7 +196,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     // the API has no answer (it would wrongly lead Dragon Ball Z to Dragon Ball).
                     var franchise = await _apiClient.GetFranchiseAsync(apiUrl, entry.Candidate.AniListId!.Value, cancellationToken).ConfigureAwait(false);
                     roots.Add(franchise?.FirstSeasonAniListId
-                        ?? await _apiService.GetRootAniListIdAsync(entry.Candidate.AniListId!.Value).ConfigureAwait(false));
+                        ?? await _apiService.GetRootAniListIdAsync(entry.Candidate.AniListId!.Value, cancellationToken).ConfigureAwait(false));
                 }
 
                 if (roots.Count == 1)

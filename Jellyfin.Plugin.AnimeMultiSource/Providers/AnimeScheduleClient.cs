@@ -28,6 +28,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static readonly ConcurrentDictionary<long, CacheEntry<AnimeDetail?>> AnimeDetailCache = new();
         private static readonly ConcurrentDictionary<long, CacheEntry<AnimeDetail?>> AnimeDetailByAniDbCache = new();
         private static readonly ConcurrentDictionary<string, CacheEntry<List<TimetableEntry>>> TimetableCache = new();
+        private const int FailuresBeforePause = 3;
+        private static readonly object HealthLock = new();
+        private static int _consecutiveFailures;
+        private static DateTimeOffset _pausedUntil = DateTimeOffset.MinValue;
+        private static string? _refusedKey; // set while the pause is only about this key: a new one is tried at once
         private static readonly object PersistentCacheLock = new();
         private static bool _persistentCacheLoaded;
         private static string? _persistentCachePath;
@@ -51,9 +56,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         // Resolves an AniList id to the AnimeSchedule "route" (URL slug) used to match timetable
         // entries, via GET /anime?anilist-ids={id} — a direct id lookup, no fuzzy title matching.
-        public async Task<string?> GetRouteByAniListIdAsync(long aniListId)
+        public async Task<string?> GetRouteByAniListIdAsync(long aniListId, CancellationToken cancellationToken)
         {
-            var detail = await GetAnimeDetailByAniListIdAsync(aniListId);
+            var detail = await GetAnimeDetailByAniListIdAsync(aniListId, cancellationToken);
             return detail?.Route;
         }
 
@@ -61,22 +66,22 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // curates its own title translations and (often Crunchyroll-sourced) synopsis, which is a
         // useful third, independently-sourced fallback for title/overview resolution when both
         // AniList and Jikan/MAL come up empty (e.g. an outage on one or both of them).
-        public Task<AnimeDetail?> GetAnimeDetailByAniListIdAsync(long aniListId)
+        public Task<AnimeDetail?> GetAnimeDetailByAniListIdAsync(long aniListId, CancellationToken cancellationToken)
         {
-            return FetchAnimeDetailAsync($"anilist-ids={aniListId}", AnimeDetailCache, aniListId, "AniList", aniListId);
+            return FetchAnimeDetailAsync($"anilist-ids={aniListId}", AnimeDetailCache, aniListId, "AniList", aniListId, cancellationToken);
         }
 
         // GET /anime?anidb-ids={id} - AnimeSchedule maintains its own AniDB/AniList/MAL cross-links
         // (via the "websites" field on the result), independent of Fribb/anime-lists. Useful as an
         // ID backfill when a Fribb mapping has an anidb_id but is missing anilist_id/mal_id for a
         // title it hasn't fully cross-referenced yet.
-        public Task<AnimeDetail?> GetAnimeDetailByAniDbIdAsync(long aniDbId)
+        public Task<AnimeDetail?> GetAnimeDetailByAniDbIdAsync(long aniDbId, CancellationToken cancellationToken)
         {
-            return FetchAnimeDetailAsync($"anidb-ids={aniDbId}", AnimeDetailByAniDbCache, aniDbId, "AniDB", aniDbId);
+            return FetchAnimeDetailAsync($"anidb-ids={aniDbId}", AnimeDetailByAniDbCache, aniDbId, "AniDB", aniDbId, cancellationToken);
         }
 
         private async Task<AnimeDetail?> FetchAnimeDetailAsync(
-            string queryParam, ConcurrentDictionary<long, CacheEntry<AnimeDetail?>> cache, long cacheKey, string idKindForLogging, long idForLogging)
+            string queryParam, ConcurrentDictionary<long, CacheEntry<AnimeDetail?>> cache, long cacheKey, string idKindForLogging, long idForLogging, CancellationToken cancellationToken)
         {
             if (!IsConfigured)
             {
@@ -99,13 +104,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             try
             {
                 var url = $"{BaseUrl}/anime?{queryParam}";
-                using var response = await SendAsync(url);
-                if (response == null || !response.IsSuccessStatusCode)
+                var json = await GetJsonAsync(url, cancellationToken);
+                if (json == null)
                 {
                     return null;
                 }
 
-                var json = await response.Content.ReadAsStringAsync();
                 var page = JsonSerializer.Deserialize<AnimeSearchResponse>(json, _jsonOptions);
                 var detail = page?.Anime?.FirstOrDefault();
 
@@ -113,7 +117,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 PersistCacheToDiskSafe();
                 return detail;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "AnimeSchedule: failed to resolve anime detail for {IdKind} id {Id}", idKindForLogging, idForLogging);
                 return null;
@@ -121,7 +125,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         }
 
         // GET /timetables/{sub|dub}?week=&year= — a single ISO week's airing schedule.
-        public async Task<List<TimetableEntry>> GetTimetableAsync(string airType, int isoWeek, int year)
+        public async Task<List<TimetableEntry>> GetTimetableAsync(string airType, int isoWeek, int year, CancellationToken cancellationToken)
         {
             if (!IsConfigured)
             {
@@ -139,32 +143,104 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             try
             {
                 var url = $"{BaseUrl}/timetables/{airType}?week={isoWeek}&year={year}";
-                using var response = await SendAsync(url);
-                if (response == null || !response.IsSuccessStatusCode)
+                var json = await GetJsonAsync(url, cancellationToken);
+                if (json == null)
                 {
                     return new List<TimetableEntry>();
                 }
 
-                var json = await response.Content.ReadAsStringAsync();
                 var entries = JsonSerializer.Deserialize<List<TimetableEntry>>(json, _jsonOptions) ?? new List<TimetableEntry>();
 
                 TimetableCache[cacheKey] = new CacheEntry<List<TimetableEntry>>(DateTimeOffset.UtcNow, entries);
                 PersistCacheToDiskSafe();
                 return entries;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "AnimeSchedule: failed to fetch {AirType} timetable for {Year}-W{Week}", airType, year, isoWeek);
                 return new List<TimetableEntry>();
             }
         }
 
-        private async Task<HttpResponseMessage?> SendAsync(string url)
+        // The body of an answer, or null when there is none. A refused key, a rate limit or an outage is logged once and
+        // pauses the calls, instead of failing again for every series.
+        private async Task<string?> GetJsonAsync(string url, CancellationToken cancellationToken)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
-            using var timeout = new CancellationTokenSource(RequestTimeout);
-            return await _httpClient.SendAsync(request, timeout.Token);
+            lock (HealthLock)
+            {
+                if (DateTimeOffset.UtcNow < _pausedUntil && (_refusedKey == null || _refusedKey == _apiKey))
+                {
+                    return null;
+                }
+            }
+
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(RequestTimeout);
+                using var response = await _httpClient.SendAsync(request, timeout.Token);
+                var status = (int)response.StatusCode;
+                if (response.IsSuccessStatusCode || status == 404)
+                {
+                    lock (HealthLock)
+                    {
+                        _consecutiveFailures = 0;
+                    }
+
+                    return status == 404 ? null : await response.Content.ReadAsStringAsync(timeout.Token);
+                }
+
+                if (status is 401 or 403)
+                {
+                    Pause(TimeSpan.FromMinutes(30), $"it refused the API key (HTTP {status})", _apiKey);
+                }
+                else if (status == 429)
+                {
+                    Pause(ApiService.GetRetryAfterDelay(response, TimeSpan.FromMinutes(1)), "rate limit (HTTP 429)", null);
+                }
+                else
+                {
+                    RecordFailure($"HTTP {status}");
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                RecordFailure($"no answer within {RequestTimeout.TotalSeconds:F0} s");
+            }
+            catch (HttpRequestException ex)
+            {
+                RecordFailure(ex.Message);
+            }
+
+            return null;
+        }
+
+        private void RecordFailure(string reason)
+        {
+            lock (HealthLock)
+            {
+                if (++_consecutiveFailures < FailuresBeforePause)
+                {
+                    _logger.LogWarning("AnimeSchedule request failed ({Reason}); {Count}/{Max} before pausing it", reason, _consecutiveFailures, FailuresBeforePause);
+                    return;
+                }
+            }
+
+            Pause(TimeSpan.FromMinutes(10), reason, null);
+        }
+
+        private void Pause(TimeSpan duration, string reason, string? refusedKey)
+        {
+            lock (HealthLock)
+            {
+                _consecutiveFailures = 0;
+                _refusedKey = refusedKey;
+                _pausedUntil = DateTimeOffset.UtcNow + duration;
+            }
+
+            _logger.LogWarning("AnimeSchedule is paused for {Minutes:F0} minutes: {Reason}", Math.Ceiling(duration.TotalMinutes), reason);
         }
 
         private void EnsurePersistentCacheLoaded()

@@ -95,7 +95,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return null;
             }
 
-            if (_franchiseCache.TryGetValue(aniListId, out var cached) && DateTimeOffset.UtcNow - cached.At < FranchiseCacheDuration)
+            if (_franchiseCache.TryGetValue((baseUrl, aniListId), out var cached) && DateTimeOffset.UtcNow - cached.At < FranchiseCacheDuration)
             {
                 return cached.Franchise;
             }
@@ -104,7 +104,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var franchise = await GetJsonAsync<ApiFranchise>(url, SeriesRequestTimeout, ParseFranchise, new ApiFranchise(), cancellationToken).ConfigureAwait(false);
             if (franchise != null)
             {
-                _franchiseCache[aniListId] = (DateTimeOffset.UtcNow, franchise);
+                _franchiseCache[(baseUrl, aniListId)] = (DateTimeOffset.UtcNow, franchise);
             }
 
             return franchise;
@@ -141,7 +141,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return await GetJsonAsync<ApiFranchise>(url, SeriesRequestTimeout, ParseFranchise, new ApiFranchise(), cancellationToken).ConfigureAwait(false);
         }
 
-        private static readonly ConcurrentDictionary<long, (DateTimeOffset At, ApiFranchise Franchise)> _franchiseCache = new();
+        private static readonly ConcurrentDictionary<(string Api, long Id), (DateTimeOffset At, ApiFranchise Franchise)> _franchiseCache = new();
         private static readonly TimeSpan FranchiseCacheDuration = TimeSpan.FromHours(12);
         private static readonly TimeSpan SeriesRequestTimeout = TimeSpan.FromSeconds(60);
 

@@ -23,8 +23,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     public class AnimeMultiSourceMovieFanartProvider : IRemoteImageProvider
     {
         private readonly ILogger<AnimeMultiSourceMovieFanartProvider> _logger;
-        private readonly FanartClient _fanartClient;
-        private readonly PluginConfiguration _config;
+        private readonly HttpClient _httpClient;
+        private FanartClient _fanartClient;
+        private string _fanartApiKey;
+        private PluginConfiguration _config;
 
         public AnimeMultiSourceMovieFanartProvider(ILogger<AnimeMultiSourceMovieFanartProvider> logger)
         {
@@ -38,7 +40,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             var httpClient = new HttpClient(handler);
             httpClient.DefaultRequestHeaders.Add("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
-            _fanartClient = new FanartClient(httpClient, logger, _config.PersonalApiKey ?? string.Empty);
+            _httpClient = httpClient;
+            _fanartApiKey = _config.PersonalApiKey ?? string.Empty;
+            _fanartClient = new FanartClient(httpClient, logger, _fanartApiKey);
         }
 
         // Distinct from the series provider's name: Jellyfin looks image providers up by name.
@@ -60,7 +64,17 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
         {
             var images = new List<RemoteImageInfo>();
-            if (ItemExclusion.IsExcluded(item, Plugin.GetConfigurationSafe(_logger)))
+
+            // Read for each request, so that saved settings apply without a restart.
+            _config = Plugin.GetConfigurationSafe(_logger);
+            var apiKey = _config.PersonalApiKey ?? string.Empty;
+            if (!string.Equals(apiKey, _fanartApiKey, StringComparison.Ordinal))
+            {
+                _fanartApiKey = apiKey;
+                _fanartClient = new FanartClient(_httpClient, _logger, apiKey);
+            }
+
+            if (ItemExclusion.IsExcluded(item, _config))
             {
                 return images;
             }

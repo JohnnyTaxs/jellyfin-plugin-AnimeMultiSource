@@ -39,7 +39,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     /// </summary>
     public sealed class SeasonEntryResolver
     {
-        private static readonly ConcurrentDictionary<(long Series, long Tvdb, int Season), (DateTimeOffset At, SeasonEntry? Entry)> Cache = new();
+        private static readonly ConcurrentDictionary<(string Api, long Series, long Tvdb, int Season), (DateTimeOffset At, SeasonEntry? Entry)> Cache = new();
         private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(6);
         private static readonly TimeSpan MissCacheDuration = TimeSpan.FromMinutes(10);
 
@@ -109,7 +109,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return null;
             }
 
-            var key = (seriesAniListId, seriesTvdbId ?? 0, seasonNumber);
+            // The API address is part of the key: switching the API on, off or to another server takes effect at once.
+            var key = (apiUrl?.Trim() ?? string.Empty, seriesAniListId, seriesTvdbId ?? 0, seasonNumber);
             if (Cache.TryGetValue(key, out var cached)
                 && DateTimeOffset.UtcNow - cached.At < (cached.Entry != null ? CacheDuration : MissCacheDuration))
             {
@@ -125,7 +126,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             if (entry == null && seriesTvdbId is long tvdbId && tvdbId > 0)
             {
-                entry = await FromFribbAsync(tvdbId, seriesAniListId, seasonNumber).ConfigureAwait(false);
+                entry = await FromFribbAsync(tvdbId, seriesAniListId, seasonNumber, cancellationToken).ConfigureAwait(false);
                 if (entry == null && !_mapper.HasMappings)
                 {
                     // Fribb's list was never loaded (GitHub unreachable since the start). AniList's chain would only be a
@@ -149,13 +150,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return entry;
         }
 
-        private async Task<SeasonEntry?> FromFribbAsync(long tvdbSeriesId, long seriesAniListId, int seasonNumber)
+        private async Task<SeasonEntry?> FromFribbAsync(long tvdbSeriesId, long seriesAniListId, int seasonNumber, CancellationToken cancellationToken)
         {
             try
             {
-                await _mapper.LoadAnimeListsAsync().ConfigureAwait(false);
+                await _mapper.LoadAnimeListsAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
                 // The mapper logs the failure and backs off; an earlier good mapping set (if any) is still used below.
             }

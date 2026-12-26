@@ -16,6 +16,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     {
         private const string BaseUrl = "https://api4.thetvdb.com/v4";
         private static readonly TimeSpan EpisodeCacheDuration = TimeSpan.FromHours(6);
+
+        // A new series has no episodes yet; asked for again soon, but not once per episode file.
+        private static readonly TimeSpan EmptyEpisodeCacheDuration = TimeSpan.FromMinutes(10);
         private static readonly TimeSpan SeriesCacheDuration = TimeSpan.FromHours(6);
 
         private readonly HttpClient _httpClient;
@@ -57,7 +60,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         public async Task<List<TvdbEpisode>> GetEpisodesForSeriesAsync(int seriesId, CancellationToken cancellationToken)
         {
             if (_episodeCache.TryGetValue(seriesId, out var cached) &&
-                DateTimeOffset.UtcNow - cached.CachedAt < EpisodeCacheDuration)
+                DateTimeOffset.UtcNow - cached.CachedAt < (cached.Episodes.Count > 0 ? EpisodeCacheDuration : EmptyEpisodeCacheDuration))
             {
                 _logger.LogDebug("TVDB cache hit for series {SeriesId}", seriesId);
                 return new List<TvdbEpisode>(cached.Episodes);
@@ -95,15 +98,18 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     break;
                 }
 
-                var body = await response.Content.ReadAsStringAsync();
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
                 var data = JsonSerializer.Deserialize<TvdbEpisodeListResponse>(body, _jsonOptions);
-                if (data?.Data?.Episodes != null)
+                if (data?.Data?.Episodes == null)
                 {
-                    episodes.AddRange(data.Data.Episodes);
-                    _logger.LogDebug("Fetched {Count} episodes from {Url}", data.Data.Episodes.Count, nextUrl);
+                    // An answer without a list is a failure, not a series without episodes.
+                    complete = false;
+                    break;
                 }
 
-                nextUrl = data?.Links?.Next;
+                episodes.AddRange(data.Data.Episodes);
+                _logger.LogDebug("Fetched {Count} episodes from {Url}", data.Data.Episodes.Count, nextUrl);
+                nextUrl = data.Links?.Next;
             }
 
             if (!string.IsNullOrEmpty(nextUrl))
@@ -133,9 +139,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public Task<HttpResponseMessage> GetImageAsync(string url, CancellationToken cancellationToken)
         {
-            var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.TryAddWithoutValidation("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
-            return _httpClient.SendAsync(request, cancellationToken);
+            return ImageHttpClient.GetAsync(url, cancellationToken);
         }
 
         public static string? NormalizeImageUrl(string? image)
@@ -181,7 +185,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
             var translation = JsonSerializer.Deserialize<TvdbTranslationResponse>(json, _jsonOptions);
             return translation?.Data;
         }
@@ -196,7 +200,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
             var data = JsonSerializer.Deserialize<TvdbEpisodeResponse>(json, _jsonOptions);
             return data?.Data;
         }
@@ -217,7 +221,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(cancellationToken);
             var data = JsonSerializer.Deserialize<TvdbSeriesExtendedResponse>(json, _jsonOptions);
             if (data?.Data != null)
             {
@@ -292,7 +296,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return null;
                 }
 
-                var json = await response.Content.ReadAsStringAsync();
+                var json = await response.Content.ReadAsStringAsync(cancellationToken);
                 var login = JsonSerializer.Deserialize<TvdbLoginResponse>(json, _jsonOptions);
                 _token = login?.Data?.Token;
                 _tokenExpiry = DateTimeOffset.UtcNow.AddHours(12);

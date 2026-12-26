@@ -15,8 +15,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 {
     public class TvdbEpisodeProvider : IRemoteMetadataProvider<Episode, EpisodeInfo>, IHasOrder
     {
-        // Run before Jellyfin's core providers (default order 50) for anime libraries.
-        public int Order => 10;
+        // Run before Jellyfin's core providers (its TMDb ones have order 1) in libraries without a saved order.
+        public int Order => -30;
 
         private readonly ILogger<TvdbEpisodeProvider> _logger;
         private readonly TvdbApiClient _tvdbClient;
@@ -91,17 +91,19 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             // Prefer a translation in the library's configured metadata language; fall back to
-            // English, then to TVDB's untranslated base fields.
+            // English, then to TVDB's untranslated base fields, for the title and the overview each on its own.
             var preferredLanguage = MapToTvdbLanguageCode(info.MetadataLanguage);
             TvdbTranslation? translation = null;
+            TvdbTranslation? english = null;
             try
             {
                 using var translationTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 translationTimeout.CancelAfter(TvdbRequestTimeout);
                 translation = await _tvdbClient.GetEpisodeTranslationAsync(tvdbEpisode.Id, preferredLanguage, translationTimeout.Token);
-                if (translation == null && !string.Equals(preferredLanguage, "eng", StringComparison.OrdinalIgnoreCase))
+                if ((string.IsNullOrWhiteSpace(translation?.Name) || string.IsNullOrWhiteSpace(translation?.Overview))
+                    && !string.Equals(preferredLanguage, "eng", StringComparison.OrdinalIgnoreCase))
                 {
-                    translation = await _tvdbClient.GetEpisodeTranslationAsync(tvdbEpisode.Id, "eng", translationTimeout.Token);
+                    english = await _tvdbClient.GetEpisodeTranslationAsync(tvdbEpisode.Id, "eng", translationTimeout.Token);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -115,11 +117,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             var episode = new Episode
             {
-                Name = translation?.Name ?? tvdbEpisode.Name ?? info.Name,
+                Name = FirstText(translation?.Name, english?.Name, tvdbEpisode.Name, info.Name),
                 OriginalTitle = tvdbEpisode.Name,
                 IndexNumber = tvdbEpisode.Number ?? info.IndexNumber,
                 ParentIndexNumber = tvdbEpisode.SeasonNumber ?? info.ParentIndexNumber,
-                Overview = translation?.Overview ?? tvdbEpisode.Overview
+                Overview = FirstText(translation?.Overview, english?.Overview, tvdbEpisode.Overview)
             };
 
             if (DateTime.TryParse(tvdbEpisode.Aired, out var airDate))
@@ -194,13 +196,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
         {
-            if (!ImageUrlValidator.IsAllowed(url))
-            {
-                return Task.FromResult(ImageHttpClient.BadRequest());
-            }
-
             return _tvdbClient.GetImageAsync(url, cancellationToken);
         }
+
+        /// <summary>Pure: the first value that is not blank (TVDB sends empty strings for missing translations).</summary>
+        internal static string? FirstText(params string?[] values) => Array.Find(values, value => !string.IsNullOrWhiteSpace(value));
 
         // TVDB v4 translations use 3-letter (ISO 639-2/B) language codes; Jellyfin's configured
         // metadata language is a 2-letter (ISO 639-1) code. Covers the languages TVDB commonly

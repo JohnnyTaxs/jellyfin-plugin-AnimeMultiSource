@@ -99,19 +99,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             21175,  // Dragon Ball Super
             170083  // Dragon Ball Daima
         };
-        private static readonly List<AnimeMapping> _manualMappings = new()
-        {
-            // Fribb missing TVDB/IMDb: True Beauty (2024)
-            new AnimeMapping
-            {
-                tvdb_id = 442363,
-                imdb_id = ["tt33054444"],
-                anilist_id = 152184,
-                mal_id = 57192,
-                type = "ONA"
-            }
-        };
-
         public static bool ShouldDeferSeasonToTvdb(long baseAniListId, int seasonNumber)
         {
             // Defer all seasons for specified AniList IDs to avoid bad AniList chains/names.
@@ -210,7 +197,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             else
             {
                 var titleSource = sharedEntry ? null : aniList;
-                metadata.Title = await GetConfiguredTitle(primaryJikan, titleSource, config, info.MetadataLanguage, aniDbId, match.AniListId, queryTitle);
+                metadata.Title = await GetConfiguredTitle(primaryJikan, titleSource, config, info.MetadataLanguage, aniDbId, match.AniListId, queryTitle, cancellationToken);
                 metadata.OriginalTitle = GetConfiguredOriginalTitle(primaryJikan, titleSource, config);
             }
 
@@ -221,17 +208,17 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             metadata.Year = metadata.ReleaseDate?.Year ?? aniList?.StartDate?.Year ?? queryYear;
             metadata.Runtime = GetConfiguredRuntime(primaryJikan, aniList, config);
             metadata.ParentalRating = ChooseParentalRating(primaryJikan?.Rating)
-                ?? await _apiService.GetKitsuParentalRatingAsync(match.KitsuId);
+                ?? await _apiService.GetKitsuParentalRatingAsync(match.KitsuId, cancellationToken);
             metadata.Genres = _apiService.CombineGenres(primaryJikan, aniList, GetApprovedGenres(config));
             metadata.Studios = _apiService.GetStudios(jikan, aniList);
 
             try
             {
                 metadata.People = match.AniListId.HasValue || malId.HasValue
-                    ? await _apiService.GetPeopleAsync(match.AniListId ?? 0, malId ?? 0)
+                    ? await _apiService.GetPeopleAsync(match.AniListId ?? 0, malId ?? 0, cancellationToken)
                     : new List<PersonInfo>();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogError(ex, "Error fetching people for movie '{Name}'", info.Name);
                 metadata.People = new List<PersonInfo>();
@@ -241,7 +228,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // AniList's tags stand in when AniDB gives none.
             metadata.Tags = config.EnableAniDbTags
                 ? WithAniListTagFallback(
-                    aniDbId.HasValue ? await GetAniDbTagsForMovieAsync(aniDbId.Value, config) : new List<string>(),
+                    aniDbId.HasValue ? await GetAniDbTagsForMovieAsync(aniDbId.Value, config, cancellationToken) : new List<string>(),
                     aniList,
                     metadata.Title)
                 : new List<string>();
@@ -253,11 +240,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return metadata;
         }
 
-        private async Task<List<string>> GetAniDbTagsForMovieAsync(long aniDbId, Configuration.PluginConfiguration config)
+        private async Task<List<string>> GetAniDbTagsForMovieAsync(long aniDbId, Configuration.PluginConfiguration config, CancellationToken cancellationToken)
         {
             try
             {
-                var tags = await _apiService.GetAniDbTagsAsync(aniDbId, config.AniDbClientName, config.AniDbClientVersion, config.AniDbRateLimit);
+                var tags = await _apiService.GetAniDbTagsAsync(aniDbId, config.AniDbClientName, config.AniDbClientVersion, config.AniDbRateLimit, cancellationToken);
                 if (tags == null || tags.Count == 0)
                 {
                     return new List<string>();
@@ -267,7 +254,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 _tagFilterService.LogFilteredTags(_logger, tags, filtered);
                 return filtered;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogError(ex, "Error fetching AniDB tags for AniDB id {AniDbId}", aniDbId);
                 return new List<string>();
@@ -313,11 +300,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     var franchise = await _animeListsApiClient.GetFranchiseAsync(config.EffectiveAnimeListsApiUrl, rootAniListId.Value, cancellationToken);
                     if (franchise?.LatestSeasonEntry?.AniListId is long latestId && latestId <= int.MaxValue)
                     {
-                        latest = await _apiService.GetAniListSeasonDetailAsync((int)latestId);
+                        latest = await _apiService.GetAniListSeasonDetailAsync((int)latestId, cancellationToken: cancellationToken);
                     }
                 }
 
-                latest ??= await _apiService.GetLatestSeasonDetailAsync((int)rootAniListId.Value);
+                latest ??= await _apiService.GetLatestSeasonDetailAsync((int)rootAniListId.Value, cancellationToken);
                 return latest == null ? (false, null) : (true, latest.EndDate);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -359,7 +346,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     plexMatchData.Title = info.Name ?? string.Empty;
                 }
             }
-            else if (await FindStoredMappingAsync(info) is { } stored)
+            else if (await FindStoredMappingAsync(info, cancellationToken) is { } stored)
             {
                 // A TVDB, TMDb, IMDb or Kitsu id Jellyfin stored (Identify, another provider), through Fribb's mapping.
                 var (storedTitle, storedYear) = MovieIdentifier.ParseNameAndYear(info.Name, info.Year);
@@ -398,44 +385,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             }
 
             // Ensure anime lists are loaded
-            await _animeListMapper.LoadAnimeListsAsync();
+            await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
 
-            // Find mapping. Explicit AniList/MAL ids are user overrides and must win over the
-            // TVDB/IMDb ids Sonarr writes automatically.
-            AnimeMapping? mapping = null;
-            if (plexMatchData.AniListId.HasValue)
+            // Explicit AniList/MAL/TMDb ids are user overrides and win over the TVDB/IMDb ids Sonarr writes automatically.
+            var mapping = _animeListMapper.FindByPlexMatch(plexMatchData);
+            if (mapping != null)
             {
-                mapping = _animeListMapper.GetMappingByAniListId(plexMatchData.AniListId.Value)
-                    ?? new AnimeMapping { anilist_id = plexMatchData.AniListId.Value };
-                _logger.LogInformation("Resolved series '{Title}' via .plexmatch anilistid {AniListId}",
-                    plexMatchData.Title, plexMatchData.AniListId);
-            }
-
-            if (mapping == null && plexMatchData.MalId.HasValue)
-            {
-                mapping = _animeListMapper.GetMappingByMalId(plexMatchData.MalId.Value)
-                    ?? new AnimeMapping { mal_id = plexMatchData.MalId.Value };
-                _logger.LogInformation("Resolved series '{Title}' via .plexmatch malid {MalId}",
-                    plexMatchData.Title, plexMatchData.MalId);
-            }
-
-            if (mapping == null && !string.IsNullOrEmpty(plexMatchData.TvdbId))
-            {
-                mapping = _manualMappings.FirstOrDefault(m => m.TvdbId.HasValue && m.TvdbId.Value.ToString() == plexMatchData.TvdbId)
-                    ?? _animeListMapper.GetMappingByTvdbId(plexMatchData.TvdbId);
-            }
-
-            if (mapping == null && !string.IsNullOrEmpty(plexMatchData.ImdbId))
-            {
-                mapping = _manualMappings.FirstOrDefault(m =>
-                    m.imdb_id.Any(id =>
-                        string.Equals(id, plexMatchData.ImdbId, StringComparison.OrdinalIgnoreCase)))
-                    ?? _animeListMapper.GetMappingByImdbId(plexMatchData.ImdbId);
-            }
-
-            if (mapping == null && plexMatchData.TmdbId.HasValue)
-            {
-                mapping = _animeListMapper.GetMappingByTmdbId(plexMatchData.TmdbId.Value);
+                _logger.LogInformation("Resolved series '{Title}' via .plexmatch or its identified entry (AniList {AniListId}, MAL {MalId})",
+                    plexMatchData.Title, mapping.anilist_id, mapping.mal_id);
             }
 
             if (mapping == null)
@@ -477,7 +434,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 try
                 {
                     var scheduleClient = new AnimeScheduleClient(_httpClient, _logger, config.AnimeScheduleApiKey);
-                    var scheduleDetail = await scheduleClient.GetAnimeDetailByAniDbIdAsync(mapping.anidb_id.Value);
+                    var scheduleDetail = await scheduleClient.GetAnimeDetailByAniDbIdAsync(mapping.anidb_id.Value, cancellationToken);
                     _logger.LogInformation(
                         "AnimeSchedule lookup for AniDB {AniDbId} returned: detail null={DetailNull}, AniList={AniListId}, MAL={MalId}",
                         mapping.anidb_id, scheduleDetail == null, scheduleDetail?.AniListId, scheduleDetail?.MalId);
@@ -491,7 +448,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                             mapping.anidb_id, mapping.anilist_id, mapping.mal_id);
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     _logger.LogWarning(ex, "Failed to backfill ids from AnimeSchedule for AniDB id {AniDbId}", mapping.anidb_id);
                 }
@@ -527,7 +484,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     _logger.LogInformation("Using the first season of the TVDB/TMDb series, AniList {RootId}, instead of mapped AniList {MappedId} for '{Title}' (from the anime-lists API)",
                         franchiseRoot, mappedAniListIdValue, plexMatchData.Title);
                     rootAniListId = franchiseRoot;
-                    aniListData = await _apiService.GetAniListAnimeAsync(franchiseRoot.Value) ?? aniListData;
+                    aniListData = await _apiService.GetAniListAnimeAsync(franchiseRoot.Value, cancellationToken) ?? aniListData;
 
                     var franchiseMapping = _animeListMapper.GetMappingByAniListId(franchiseRoot.Value);
                     if (franchiseMapping != null && franchiseMapping.TvdbId.HasValue && mapping.TvdbId.HasValue &&
@@ -662,7 +619,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         }
 
         // Null when the series already has an AniList or MAL id (SeriesIdentifier uses those) or Fribb knows none of its ids.
-        private async Task<AnimeMapping?> FindStoredMappingAsync(SeriesInfo info)
+        private async Task<AnimeMapping?> FindStoredMappingAsync(SeriesInfo info, CancellationToken cancellationToken)
         {
             var ids = info.ProviderIds;
             if (ids == null || ids.Count == 0
@@ -672,7 +629,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return null;
             }
 
-            await _animeListMapper.LoadAnimeListsAsync();
+            await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
             var mapping = _animeListMapper.FindByProviderIds(ids);
             return mapping?.anilist_id != null || mapping?.mal_id != null ? mapping : null;
         }
@@ -808,7 +765,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 AniSearchId = mapping.anisearch_id?.ToString(),
                 KitsuId = mapping.kitsu_id?.ToString(),
                 MalId = effectiveMalId?.ToString(),
-                TheMovieDbId = mapping.PreferredTmdbId?.ToString() ?? plexMatchData.TmdbId?.ToString(),
+                TheMovieDbId = (plexMatchData.TmdbId ?? mapping.TmdbSeriesIds.Select(id => (long?)id).FirstOrDefault())?.ToString(),
                 Type = mapping.type,
                 AnimePlanetId = mapping.animeplanet_id
             };
@@ -856,7 +813,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             metadata.Overview = primaryJikan?.Synopsis ?? DescriptionText.StripHtmlOrNull(aniListPrimary?.Description);
             if (string.IsNullOrWhiteSpace(metadata.Overview) && rootAniListId.HasValue)
             {
-                var scheduleDetail = await GetAnimeScheduleDetailAsync(config, rootAniListId.Value);
+                var scheduleDetail = await GetAnimeScheduleDetailAsync(config, rootAniListId.Value, cancellationToken);
                 if (!string.IsNullOrWhiteSpace(scheduleDetail?.Description))
                 {
                     metadata.Overview = DescriptionText.StripHtml(scheduleDetail!.Description!);
@@ -879,7 +836,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // Parental Rating: Jikan first; Kitsu when Jikan is down, paused or has no rating; and as a last resort the
             // rating of a Jikan entry we otherwise ignore (e.g. an ONA mapped to a TV season - same franchise, same rating).
             metadata.ParentalRating = ChooseParentalRating(primaryJikan?.Rating)
-                ?? await _apiService.GetKitsuParentalRatingAsync(mapping.kitsu_id)
+                ?? await _apiService.GetKitsuParentalRatingAsync(mapping.kitsu_id, cancellationToken)
                 ?? ChooseParentalRating(jikanData?.Rating);
 
             // Genres - combined from Jikan and AniList, filtered by approved list
@@ -972,7 +929,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var tagBuckets = new List<string>();
             var seenIds = new HashSet<long>();
 
-            await _animeListMapper.LoadAnimeListsAsync();
+            await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
 
             void AddId(long? id)
             {
@@ -1134,7 +1091,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // own rate-limited API); fall back to AniDB's own title otherwise/next.
             if (aniListId.HasValue && !string.IsNullOrWhiteSpace(config.AnimeScheduleApiKey))
             {
-                var scheduleDetail = await GetAnimeScheduleDetailAsync(config, aniListId.Value);
+                var scheduleDetail = await GetAnimeScheduleDetailAsync(config, aniListId.Value, cancellationToken);
                 var scheduleTitle = scheduleDetail?.Names?.English
                     ?? scheduleDetail?.Names?.Romaji
                     ?? scheduleDetail?.Names?.Native;
@@ -1170,7 +1127,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         // Shared by title/overview fallback tiers; cheap to call more than once since
         // AnimeScheduleClient caches by AniList id internally.
-        private async Task<AnimeScheduleClient.AnimeDetail?> GetAnimeScheduleDetailAsync(Configuration.PluginConfiguration config, long aniListId)
+        private async Task<AnimeScheduleClient.AnimeDetail?> GetAnimeScheduleDetailAsync(Configuration.PluginConfiguration config, long aniListId, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(config.AnimeScheduleApiKey))
             {
@@ -1180,9 +1137,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             try
             {
                 var client = new AnimeScheduleClient(_httpClient, _logger, config.AnimeScheduleApiKey);
-                return await client.GetAnimeDetailByAniListIdAsync(aniListId);
+                return await client.GetAnimeDetailByAniListIdAsync(aniListId, cancellationToken);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Failed to fetch AnimeSchedule detail for AniList id {AniListId}", aniListId);
                 return null;

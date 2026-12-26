@@ -13,6 +13,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource
         public const string AniDbProviderId = "AniDB";
         public const string AniListProviderId = "AniList";
         public const string MalProviderId = "Mal";
+        // The number of tags of an item, kept as a provider id. It identifies nothing.
+        public const string ScoreProviderId = "AMSScore";
         public const string KitsuProviderId = "Kitsu";
         public const string AniSearchProviderId = "AniSearch";
 

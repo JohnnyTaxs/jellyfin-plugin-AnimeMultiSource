@@ -217,7 +217,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 {
                     details.People = MergePeopleByName(await _apiService.GetPeopleAsync(aniListId ?? 0, mal ?? 0, cancellationToken).ConfigureAwait(false));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     _logger.LogError(ex, "Error fetching people for AniList {AniListId} / MAL {MalId}", aniListId, mal);
                 }

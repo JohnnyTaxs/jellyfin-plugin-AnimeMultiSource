@@ -21,8 +21,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 {
     public class TvdbEpisodeImageProvider : IRemoteImageProvider, IHasOrder
     {
-        // Run before Jellyfin's core providers (default order 50) for anime libraries.
-        public int Order => 10;
+        // Run before Jellyfin's core providers (its TMDb ones have order 1) in libraries without a saved order.
+        public int Order => -30;
 
         private readonly ILogger<TvdbEpisodeImageProvider> _logger;
         private readonly TvdbApiClient _tvdbClient;
@@ -32,6 +32,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private static readonly object TmdbRateLock = new();
         private static DateTimeOffset _lastTmdbRequest = DateTimeOffset.MinValue;
         private static readonly TimeSpan TmdbMinimumRequestSpacing = TimeSpan.FromMilliseconds(250);
+        private static readonly TimeSpan MaxTmdbRetryWait = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan ExternalRequestTimeout = TimeSpan.FromSeconds(15);
         private static readonly Regex EpisodeNumberPattern = new(
             @"(?:^|[ ._-])S(?<season>\d{1,2})E(?<episode>\d{1,3})(?:[^0-9]|$)|(?:^|[ ._-])(?<season2>\d{1,2})x(?<episode2>\d{1,3})(?:[^0-9]|$)",
@@ -205,14 +206,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 try
                 {
-                    await _animeListMapper.LoadAnimeListsAsync();
+                    await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
                     var seasonMapping = _animeListMapper.GetMappingByAniListId(seasonAniListId.Value);
                     if (seasonMapping?.mal_id is long mappedMalId && mappedMalId > 0)
                     {
                         return mappedMalId;
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     _logger.LogWarning(ex, "Failed to resolve MAL ID for season AniList {AniListId}", seasonAniListId);
                 }
@@ -225,8 +226,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return null;
             }
 
-            var rawMalId = episode.Series?.GetProviderId(Constants.MalProviderId)
-                ?? episode.GetProviderId(Constants.MalProviderId);
+            var rawMalId = episode.Series?.GetProviderId(Constants.MalProviderId);
             if (long.TryParse(rawMalId, out var malId))
             {
                 return malId;
@@ -253,26 +253,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return plexData.MalId.Value;
                 }
 
-                await _animeListMapper.LoadAnimeListsAsync();
-                AnimeMapping? mapping = null;
-                if (!string.IsNullOrWhiteSpace(plexData.TvdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByTvdbId(plexData.TvdbId);
-                }
-
-                if (mapping == null && !string.IsNullOrWhiteSpace(plexData.ImdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByImdbId(plexData.ImdbId);
-                }
-
-                if (mapping == null && plexData.AniListId.HasValue)
-                {
-                    mapping = _animeListMapper.GetMappingByAniListId(plexData.AniListId.Value);
-                }
-
+                await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
+                var mapping = _animeListMapper.FindByPlexMatch(plexData);
                 return mapping?.mal_id;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Failed to resolve MAL ID from .plexmatch for {Path}", plexMatchPath);
                 return null;
@@ -352,13 +337,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             try
             {
-                await _animeListMapper.LoadAnimeListsAsync();
+                await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
                 var mapping = aniListId.HasValue
                     ? _animeListMapper.GetMappingByAniListId(aniListId.Value)
                     : _animeListMapper.GetMappingByMalId(malId!.Value);
                 return mapping?.kitsu_id?.ToString();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Failed to resolve season Kitsu ID for {Name}", episode.Name);
                 return null;
@@ -370,8 +355,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             // Kitsu has one entry per season, with episode numbers local to that entry. If the
             // season maps to the same entry as the series (a long-running single entry), keep the
             // entry-local season check instead of comparing its absolute numbering to Jellyfin's.
-            var providerId = episode.Series?.GetProviderId(Constants.KitsuProviderId)
-                ?? episode.GetProviderId(Constants.KitsuProviderId);
+            var providerId = episode.Series?.GetProviderId(Constants.KitsuProviderId);
             var seasonKitsuId = await ResolveSeasonKitsuIdAsync(episode, cancellationToken);
             if (!string.IsNullOrWhiteSpace(seasonKitsuId))
             {
@@ -398,26 +382,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             try
             {
                 var plexData = _plexMatchParser.ParsePlexMatch(await File.ReadAllTextAsync(plexMatchPath, cancellationToken));
-                await _animeListMapper.LoadAnimeListsAsync();
-                AnimeMapping? mapping = null;
-                if (!string.IsNullOrWhiteSpace(plexData.TvdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByTvdbId(plexData.TvdbId);
-                }
-
-                if (mapping == null && !string.IsNullOrWhiteSpace(plexData.ImdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByImdbId(plexData.ImdbId);
-                }
-
-                if (mapping == null && plexData.AniListId.HasValue)
-                {
-                    mapping = _animeListMapper.GetMappingByAniListId(plexData.AniListId.Value);
-                }
-
+                await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
+                var mapping = _animeListMapper.FindByPlexMatch(plexData);
                 return (mapping?.kitsu_id?.ToString(), false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Failed to resolve Kitsu ID from .plexmatch for {Path}", plexMatchPath);
                 return (null, false);
@@ -500,8 +469,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         private async Task<long?> ResolveTmdbIdAsync(Episode episode, CancellationToken cancellationToken)
         {
-            var providerId = episode.Series?.GetProviderId(MetadataProvider.Tmdb)
-                ?? episode.GetProviderId(MetadataProvider.Tmdb);
+            // Only the series' id: the episode's own TMDb id would name an unrelated show.
+            var providerId = episode.Series?.GetProviderId(MetadataProvider.Tmdb);
             if (long.TryParse(providerId, out var tmdbId))
             {
                 return tmdbId;
@@ -527,26 +496,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return plexData.TmdbId.Value;
                 }
 
-                await _animeListMapper.LoadAnimeListsAsync();
-                AnimeMapping? mapping = null;
-                if (!string.IsNullOrWhiteSpace(plexData.TvdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByTvdbId(plexData.TvdbId);
-                }
-
-                if (mapping == null && !string.IsNullOrWhiteSpace(plexData.ImdbId))
-                {
-                    mapping = _animeListMapper.GetMappingByImdbId(plexData.ImdbId);
-                }
-
-                if (mapping == null && plexData.AniListId.HasValue)
-                {
-                    mapping = _animeListMapper.GetMappingByAniListId(plexData.AniListId.Value);
-                }
-
-                return mapping?.PreferredTmdbId;
+                await _animeListMapper.LoadAnimeListsAsync(cancellationToken);
+                var mapping = _animeListMapper.FindByPlexMatch(plexData);
+                return mapping?.TmdbSeriesIds.Select(id => (long?)id).FirstOrDefault();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Failed to resolve TMDB ID from .plexmatch for {Path}", plexMatchPath);
                 return null;
@@ -638,7 +592,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     return response;
                 }
 
-                var retryAfter = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(2);
+                var retryAfter = ApiService.GetRetryAfterDelay(response, TimeSpan.FromSeconds(2));
+                if (retryAfter > MaxTmdbRetryWait)
+                {
+                    // Not worth holding the refresh for: the still is looked for again at the next one.
+                    _logger.LogWarning("TMDB asks to wait {Seconds:F0} s; skipping it for this episode", retryAfter.TotalSeconds);
+                    return response;
+                }
+
                 response.Dispose();
                 _logger.LogWarning("TMDB rate limited request; retrying in {DelayMs} ms (attempt {Attempt})", retryAfter.TotalMilliseconds, attempt);
                 await Task.Delay(retryAfter, cancellationToken);

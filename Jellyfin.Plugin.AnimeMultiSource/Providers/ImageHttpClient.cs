@@ -1,6 +1,7 @@
 using System;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,16 +11,42 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     // Without a working implementation the Identify dialog's AniList covers fail to load.
     internal static class ImageHttpClient
     {
-        public static readonly HttpClient Instance = Create();
+        private const int MaxRedirects = 5;
+
+        private static readonly HttpClient Instance = Create();
 
         public static Task<HttpResponseMessage> GetAsync(string url, CancellationToken cancellationToken)
         {
-            if (!ImageUrlValidator.IsAllowed(url))
+            return GetAsync(Instance, url, null, cancellationToken);
+        }
+
+        /// <summary>The first bytes of an image, enough to read its size; the body is not buffered.</summary>
+        public static Task<HttpResponseMessage> GetStartAsync(string url, long lastByte, CancellationToken cancellationToken)
+        {
+            return GetAsync(Instance, url, new RangeHeaderValue(0, lastByte), cancellationToken);
+        }
+
+        // Redirects are followed here, not by the handler: each address has to pass the same check as the first.
+        internal static async Task<HttpResponseMessage> GetAsync(HttpClient client, string url, RangeHeaderValue? range, CancellationToken cancellationToken)
+        {
+            for (var redirects = 0; redirects <= MaxRedirects && ImageUrlValidator.IsAllowed(url); redirects++)
             {
-                return Task.FromResult(BadRequest());
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Range = range;
+                var response = await client.SendAsync(
+                    request,
+                    range == null ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead,
+                    cancellationToken).ConfigureAwait(false);
+                if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) || response.Headers.Location is not { } location)
+                {
+                    return response;
+                }
+
+                response.Dispose();
+                url = new Uri(new Uri(url), location).AbsoluteUri;
             }
 
-            return Instance.GetAsync(url, cancellationToken);
+            return BadRequest();
         }
 
         public static HttpResponseMessage BadRequest()
@@ -31,6 +58,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         {
             var handler = new HttpClientHandler
             {
+                AllowAutoRedirect = false,
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
             };
 
