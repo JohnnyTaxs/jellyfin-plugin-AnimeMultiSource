@@ -159,66 +159,23 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return Array.Empty<RemoteImageInfo>();
             }
 
-            var context = $"episode image MAL {malId.Value} ep {numbers.Episode.Value}";
-            var url = $"https://api.jikan.moe/v4/anime/{malId.Value}/episodes/{numbers.Episode.Value}";
-            try
+            var imageUrl = await JikanEpisodeImageLookup.GetImageUrlAsync(_jikanClient, _logger, malId.Value, numbers.Episode.Value, cancellationToken);
+            if (imageUrl == null)
             {
-                await ApiService.EnforceJikanRateLimitAsync(cancellationToken);
-                using var response = await GetWithTimeoutAsync(_jikanClient, url, cancellationToken);
-                if (!response.IsSuccessStatusCode)
-                {
-                    // 429 is a rate-limit failure, not a success: count it toward the Jikan pause
-                    // instead of clearing the failure streak.
-                    if ((int)response.StatusCode >= 500 || (int)response.StatusCode == 429)
-                    {
-                        ApiService.RecordJikanResult(false, context, $"HTTP {(int)response.StatusCode}", _logger);
-                    }
-                    else
-                    {
-                        ApiService.RecordJikanResult(true, context, string.Empty, _logger);
-                    }
-
-                    _logger.LogInformation("Jikan returned {StatusCode} for MAL {MalId} episode {EpisodeNumber}", response.StatusCode, malId, numbers.Episode);
-                    return Array.Empty<RemoteImageInfo>();
-                }
-
-                ApiService.RecordJikanResult(true, context, string.Empty, _logger);
-                var json = await response.Content.ReadAsStringAsync(cancellationToken);
-                var data = JsonSerializer.Deserialize<JikanEpisodeResponse>(json)?.Data;
-                var jikanImage = data?.Images?.WebP?.ImageUrl ?? data?.Images?.Jpg?.ImageUrl;
-                if (string.IsNullOrWhiteSpace(jikanImage))
-                {
-                    _logger.LogInformation("Jikan has no image for MAL {MalId} episode {EpisodeNumber}", malId, numbers.Episode);
-                    return Array.Empty<RemoteImageInfo>();
-                }
-
-                _logger.LogInformation("Returning Jikan episode image for {Name}: {Url}", episode.Name, jikanImage);
-                return new[]
-                {
-                    new RemoteImageInfo
-                    {
-                        ProviderName = Name,
-                        Url = jikanImage,
-                        Type = ImageType.Primary
-                    }
-                };
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (ex is TimeoutException or HttpRequestException)
-            {
-                // Expected network failure: RecordJikanResult already logs it once with its reason.
-                ApiService.RecordJikanResult(false, context, ex.Message, _logger);
-                _logger.LogDebug("Jikan image lookup failed for {Name}: {Reason}", episode.Name, ex.Message);
+                _logger.LogInformation("Jikan has no image for MAL {MalId} episode {EpisodeNumber}", malId, numbers.Episode);
                 return Array.Empty<RemoteImageInfo>();
             }
-            catch (Exception ex)
+
+            _logger.LogInformation("Returning Jikan episode image for {Name}: {Url}", episode.Name, imageUrl);
+            return new[]
             {
-                _logger.LogWarning(ex, "Jikan image lookup failed for {Name}", episode.Name);
-                return Array.Empty<RemoteImageInfo>();
-            }
+                new RemoteImageInfo
+                {
+                    ProviderName = Name,
+                    Url = imageUrl,
+                    Type = ImageType.Primary
+                }
+            };
         }
 
         private static long? GetSeasonMalId(Episode episode)

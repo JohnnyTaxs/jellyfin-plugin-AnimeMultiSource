@@ -126,6 +126,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             if (entry == null && seriesTvdbId is long tvdbId && tvdbId > 0)
             {
                 entry = await FromFribbAsync(tvdbId, seriesAniListId, seasonNumber).ConfigureAwait(false);
+                if (entry == null && !_mapper.HasMappings)
+                {
+                    // Fribb's list was never loaded (GitHub unreachable since the start). AniList's chain would only be a
+                    // guess, and its ids would be written to the season: leave the season alone and look again next time.
+                    return null;
+                }
             }
 
             if (entry == null && seriesAniListId <= int.MaxValue)

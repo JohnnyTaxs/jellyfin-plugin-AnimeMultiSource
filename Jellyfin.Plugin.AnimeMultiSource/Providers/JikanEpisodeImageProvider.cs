@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Entities;
@@ -19,7 +18,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // Run before Jellyfin's core providers (default order 50) for anime libraries.
         public int Order => 15;
 
-        private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
         private readonly ILogger<JikanEpisodeImageProvider> _logger;
         private readonly HttpClient _httpClient;
 
@@ -71,82 +69,23 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return Array.Empty<RemoteImageInfo>();
             }
 
-            var context = $"episode image MAL {malId.Value} ep {episode.IndexNumber.Value}";
-            var url = $"https://api.jikan.moe/v4/anime/{malId.Value}/episodes/{episode.IndexNumber.Value}";
-            try
+            var imageUrl = await JikanEpisodeImageLookup.GetImageUrlAsync(_httpClient, _logger, malId.Value, episode.IndexNumber.Value, cancellationToken);
+            if (imageUrl == null)
             {
-                await ApiService.EnforceJikanRateLimitAsync(cancellationToken);
-                using var response = await GetWithTimeoutAsync(url, cancellationToken);
-                if (!response.IsSuccessStatusCode)
-                {
-                    // 429 is a rate-limit failure, not a success: count it toward the Jikan pause
-                    // instead of clearing the failure streak.
-                    if ((int)response.StatusCode >= 500 || (int)response.StatusCode == 429)
-                    {
-                        ApiService.RecordJikanResult(false, context, $"HTTP {(int)response.StatusCode}", _logger);
-                    }
-                    else
-                    {
-                        ApiService.RecordJikanResult(true, context, string.Empty, _logger);
-                    }
-
-                    _logger.LogDebug("Jikan episode image lookup returned {StatusCode} for MAL {MalId} episode {EpisodeNumber}",
-                        response.StatusCode, malId, episode.IndexNumber);
-                    return Array.Empty<RemoteImageInfo>();
-                }
-
-                ApiService.RecordJikanResult(true, context, string.Empty, _logger);
-                var json = await response.Content.ReadAsStringAsync(cancellationToken);
-                var data = JsonSerializer.Deserialize<JikanEpisodeResponse>(json)?.Data;
-                var imageUrl = data?.Images?.WebP?.ImageUrl ?? data?.Images?.Jpg?.ImageUrl;
-                if (string.IsNullOrWhiteSpace(imageUrl) || !ImageUrlValidator.IsAllowed(imageUrl))
-                {
-                    _logger.LogDebug("Jikan has no usable image for MAL {MalId} episode {EpisodeNumber}", malId, episode.IndexNumber);
-                    return Array.Empty<RemoteImageInfo>();
-                }
-
-                _logger.LogInformation("Returning Jikan episode image for {Name}: {Url}", episode.Name, imageUrl);
-                return new[]
-                {
-                    new RemoteImageInfo
-                    {
-                        ProviderName = Name,
-                        Url = imageUrl,
-                        Type = ImageType.Primary
-                    }
-                };
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (ex is TimeoutException or HttpRequestException)
-            {
-                // Expected network failure: RecordJikanResult already logs it once with its reason.
-                ApiService.RecordJikanResult(false, context, ex.Message, _logger);
-                _logger.LogDebug("Jikan episode image lookup failed for MAL {MalId} episode {EpisodeNumber}: {Reason}", malId, episode.IndexNumber, ex.Message);
+                _logger.LogDebug("Jikan has no usable image for MAL {MalId} episode {EpisodeNumber}", malId, episode.IndexNumber);
                 return Array.Empty<RemoteImageInfo>();
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Jikan episode image lookup failed for MAL {MalId} episode {EpisodeNumber}", malId, episode.IndexNumber);
-                return Array.Empty<RemoteImageInfo>();
-            }
-        }
 
-        private async Task<HttpResponseMessage> GetWithTimeoutAsync(string url, CancellationToken cancellationToken)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(RequestTimeout);
-            try
+            _logger.LogInformation("Returning Jikan episode image for {Name}: {Url}", episode.Name, imageUrl);
+            return new[]
             {
-                return await _httpClient.GetAsync(url, timeout.Token);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                var safeUrl = Uri.TryCreate(url, UriKind.Absolute, out var parsed) ? parsed.GetLeftPart(UriPartial.Path) : "external service";
-                throw new TimeoutException($"Request to {safeUrl} timed out after {RequestTimeout.TotalSeconds:F0} s");
-            }
+                new RemoteImageInfo
+                {
+                    ProviderName = Name,
+                    Url = imageUrl,
+                    Type = ImageType.Primary
+                }
+            };
         }
 
         public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)

@@ -30,6 +30,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // AniDB often has no tags yet for a newly released show; that empty answer must not hide the tags for days once they appear.
         // Still at least a day: AniDB may ban a client that asks for the same anime more than once a day.
         private static readonly TimeSpan AniDbEmptyTagsCacheDuration = TimeSpan.FromHours(24);
+        // When an anime AniDB failed to answer for may be asked again. AniDB may ban a client that asks for the same anime
+        // twice in a day, and a failed question counts too.
+        private static readonly ConcurrentDictionary<long, DateTimeOffset> _aniDbRetryAfter = new();
+        private static readonly TimeSpan AniDbFailedLookupPause = TimeSpan.FromHours(24);
+        // No answer at all (name lookup or connection failed): the request never reached AniDB.
+        private static readonly TimeSpan AniDbUnreachablePause = TimeSpan.FromHours(1);
+        private static readonly TimeSpan AniDbRequestTimeout = TimeSpan.FromSeconds(30);
         private static readonly object AniDbRateLock = new();
         // AniDB counts requests globally. Serialize the whole request so concurrent metadata and
         // episode-image lookups can't both observe the same "last request" timestamp and burst.
@@ -94,7 +101,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             _tagFilterService = new TagFilterService();
 
             // Set user agent to be respectful to the APIs
-            _httpClient.DefaultRequestHeaders.Add("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
+            // Only when the client has none: adding it again to a shared client makes the header grow with every ApiService.
+            if (_httpClient.DefaultRequestHeaders.UserAgent.Count == 0)
+            {
+                _httpClient.DefaultRequestHeaders.Add("User-Agent", "Jellyfin-AnimeMultiSource-Plugin/1.0");
+            }
         }
 
         public async Task<JikanAnime?> GetJikanAnimeAsync(long malId, CancellationToken cancellationToken = default)
@@ -684,6 +695,29 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public async Task<AniListSeasonDetail?> GetAniListSeasonDetailAsync(int aniListId, bool forceRefresh = false, CancellationToken cancellationToken = default)
         {
+            try
+            {
+                return await FetchAniListSeasonDetailAsync(aniListId, forceRefresh, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                // Our own timeout. Let out as a cancellation, it would make Jellyfin abort the item's whole refresh.
+                _logger.LogWarning("AniList did not answer within {Seconds} s for season {AniListId}", ExternalRequestTimeout.TotalSeconds, aniListId);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error fetching AniList season data for AniList ID {AniListId}", aniListId);
+                return null;
+            }
+        }
+
+        private async Task<AniListSeasonDetail?> FetchAniListSeasonDetailAsync(int aniListId, bool forceRefresh, CancellationToken cancellationToken)
+        {
             if (!forceRefresh && TryGetAniListCache(_aniListSeasonCache, aniListId, "season", out AniListSeasonDetail cached))
             {
                 return cached;
@@ -1002,7 +1036,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 visited.Add(currentId);
                 var media = await GetAniListAnimeAsync(currentId, cancellationToken);
-                if (media?.Relations?.Edges == null)
+                if (media == null)
+                {
+                    // AniList did not answer: the walk stopped halfway, so this is not a root worth keeping for 30 days.
+                    _logger.LogWarning("AniList did not answer for {CurrentId}; the root of AniList {AniListId} is not cached", currentId, startId);
+                    return currentId;
+                }
+
+                if (media.Relations?.Edges == null)
                 {
                     break;
                 }
@@ -1474,6 +1515,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return cachedData;
             }
 
+            if (IsAniDbLookupPaused(anidbId))
+            {
+                return GetStaleAniDbData(anidbId);
+            }
+
             if (IsAniDbTemporarilyBanned(out var remainingBan, out var banReason))
             {
                 LogAniDbPaused(remainingBan, banReason);
@@ -1485,6 +1531,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var tags = new List<string>();
             string? mainTitle = null;
             var fetched = false;
+            var sent = false;
 
             await AniDbRequestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
@@ -1494,6 +1541,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 if (TryGetFreshAniDbCache(anidbId, out cachedData))
                 {
                     return cachedData;
+                }
+
+                if (IsAniDbLookupPaused(anidbId))
+                {
+                    return GetStaleAniDbData(anidbId);
                 }
 
                 if (IsAniDbTemporarilyBanned(out remainingBan, out banReason))
@@ -1509,7 +1561,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
                 _logger.LogDebug("Fetching AniDB tags from: {Url}", url);
 
-                using var response = await _httpClient.GetAsync(url, cancellationToken);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(AniDbRequestTimeout);
+
+                // Set before asking, so that a rate limit, a ban or a cancelled request counts as an access of this id too.
+                // Only a usable answer removes it.
+                _aniDbRetryAfter[anidbId] = DateTimeOffset.UtcNow + AniDbFailedLookupPause;
+                sent = true;
+                using var response = await _httpClient.GetAsync(url, timeout.Token);
                 _lastAniDbRequest = DateTime.UtcNow;
 
                 if (IsAniDbRateLimited(response))
@@ -1585,25 +1644,40 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     {
                         var cacheEntry = new AniDbCacheEntry(DateTimeOffset.UtcNow, new List<string>(tags), mainTitle);
                         _aniDbCache[anidbId] = cacheEntry;
+                        _aniDbRetryAfter.TryRemove(anidbId, out _);
                         TrimAniDbCache();
                         _logger.LogInformation("AniDB cache stored for ID {AniDbId} with {TagCount} tags and title '{MainTitle}'", anidbId, tags.Count, mainTitle);
                         PersistCachesToDiskSafe();
                         fetched = true;
+                    }
+                    else
+                    {
+                        PauseAniDbLookup(anidbId, AniDbFailedLookupPause);
                     }
                 }
                 else
                 {
                     // Rate-limit statuses (403/429/503) already returned above.
                     _logger.LogWarning("AniDB API returned status code: {StatusCode}", response.StatusCode);
+                    PauseAniDbLookup(anidbId, AniDbFailedLookupPause);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                if (sent)
+                {
+                    _lastAniDbRequest = DateTime.UtcNow;
+                    PersistCachesToDiskSafe();
+                }
+
                 throw;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error fetching AniDB tags for ID {AniDbId}", anidbId);
+                _lastAniDbRequest = DateTime.UtcNow;
+                var unreachable = ex is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError };
+                PauseAniDbLookup(anidbId, unreachable ? AniDbUnreachablePause : AniDbFailedLookupPause);
             }
             finally
             {
@@ -1626,6 +1700,24 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             data = default;
             return false;
+        }
+
+        private static bool IsAniDbLookupPaused(long anidbId)
+        {
+            return _aniDbRetryAfter.TryGetValue(anidbId, out var until) && DateTimeOffset.UtcNow < until;
+        }
+
+        private void PauseAniDbLookup(long anidbId, TimeSpan duration)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var expired in _aniDbRetryAfter.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToList())
+            {
+                _aniDbRetryAfter.TryRemove(expired, out _);
+            }
+
+            _aniDbRetryAfter[anidbId] = now + duration;
+            _logger.LogInformation("AniDB gave no usable answer for ID {AniDbId}; not asking for it again for {Hours:F0} hours", anidbId, duration.TotalHours);
+            PersistCachesToDiskSafe();
         }
 
         // An expired entry (still within the persistent cache's 30 days) is better than nothing
@@ -2089,7 +2181,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         // plugin for an unbounded time.
         private static readonly TimeSpan MaxRetryAfterDelay = TimeSpan.FromHours(1);
 
-        private TimeSpan GetRetryAfterDelay(HttpResponseMessage response, TimeSpan fallback)
+        internal static TimeSpan GetRetryAfterDelay(HttpResponseMessage response, TimeSpan fallback)
         {
             var retryAfter = response.Headers.RetryAfter;
             if (retryAfter != null)
@@ -2526,6 +2618,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 RestoreCache(_aniListRootCache, snapshot.AniListRoot, AniListMaxCacheEntries);
                 RestoreCache(_aniListPeopleCache, snapshot.AniListPeople, AniListMaxPeopleCacheEntries);
                 RestoreAniDbPauseState(snapshot.AniDbPause);
+                RestoreAniDbRetryAfter(snapshot.AniDbRetryAfter);
 
                 _logger.LogInformation("Persistent cache loaded from {Path}", path);
             }
@@ -2533,6 +2626,25 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             {
                 _logger.LogWarning(ex, "Error loading persistent cache from {Path}", path);
             }
+        }
+
+        private static void RestoreAniDbRetryAfter(Dictionary<long, DateTimeOffset>? source)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var pair in source ?? new Dictionary<long, DateTimeOffset>())
+            {
+                // A corrupt far-future value is ignored.
+                if (pair.Value > now && pair.Value - now <= AniDbFailedLookupPause)
+                {
+                    _aniDbRetryAfter[pair.Key] = pair.Value;
+                }
+            }
+        }
+
+        /// <summary>Drops the cached AniList entry of a series, so that its next refresh reads new tags, genres and status.</summary>
+        public static void ForgetAniListMedia(int aniListId)
+        {
+            _aniListMediaCache.TryRemove(aniListId, out _);
         }
 
         private void PersistCachesToDiskSafe()
@@ -2550,30 +2662,35 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private void PersistCachesToDisk()
         {
             var path = GetPersistentCachePath();
-            var now = DateTimeOffset.UtcNow;
 
-            var snapshot = new PersistentCacheSnapshot
-            {
-                AniDb = _aniDbCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniListMedia = _aniListMediaCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniListSeason = _aniListSeasonCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniListRoot = _aniListRootCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniListPeople = _aniListPeopleCache
-                    .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
-                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                AniDbPause = CaptureAniDbPauseState()
-            };
-
+            // The snapshot is taken under the lock too: an older one must never overwrite a newer AniDB pause.
             lock (PersistentCacheLock)
             {
+                var now = DateTimeOffset.UtcNow;
+
+                var snapshot = new PersistentCacheSnapshot
+                {
+                    AniDb = _aniDbCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniListMedia = _aniListMediaCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniListSeason = _aniListSeasonCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniListRoot = _aniListRootCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniListPeople = _aniListPeopleCache
+                        .Where(kvp => now - kvp.Value.CachedAt < PersistentCacheMaxAge)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+                    AniDbPause = CaptureAniDbPauseState(),
+                    AniDbRetryAfter = _aniDbRetryAfter
+                        .Where(kvp => kvp.Value > now)
+                        .ToDictionary(kvp => kvp.Key, kvp => kvp.Value)
+                };
+
                 var directory = Path.GetDirectoryName(path);
                 if (!string.IsNullOrWhiteSpace(directory))
                 {
@@ -2709,6 +2826,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             public Dictionary<int, AniListCacheEntry<List<PersonInfo>>> AniListPeople { get; set; } = new();
             // Absent in files written by older versions; null when there is no pause to remember.
             public AniDbPauseState? AniDbPause { get; set; }
+            public Dictionary<long, DateTimeOffset>? AniDbRetryAfter { get; set; }
         }
 
         private sealed class AniDbPauseState
