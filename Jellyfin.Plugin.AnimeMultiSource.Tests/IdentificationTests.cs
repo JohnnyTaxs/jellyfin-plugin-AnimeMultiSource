@@ -104,6 +104,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         [InlineData("tmdbid: 6000\ntvdbid: 1000\nimdbid: tt1000", "2000", "tt2000")] // tmdbid names another show
         [InlineData("tmdbid: 6000\nimdbid: tt1000", "2000", "tt2000")]
         [InlineData("tmdbid: 6000", "2000", "tt2000")]
+        [InlineData("tmdbid: 6000\ntvdbid: 2000\nimdbid: tt1000", "2000", "tt2000")]
         [InlineData("tmdbid: 5000\ntvdbid: 1000", "1000", "tt1000")]
         [InlineData("tmdbid: 999999\ntvdbid: 1000", "1000", "tt1000")]
         [InlineData("anilistid: 20\ntvdbid: 1000\nimdbid: tt1000", "1000", "tt1000")] // the files' numbering stays theirs

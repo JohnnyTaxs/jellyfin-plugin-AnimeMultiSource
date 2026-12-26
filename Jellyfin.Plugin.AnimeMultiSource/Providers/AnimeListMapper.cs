@@ -444,10 +444,13 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var imdbId = string.IsNullOrWhiteSpace(data.ImdbId) ? null : data.ImdbId;
             var chosenByTmdb = data.AniListId == null && data.MalId == null
                 && data.TmdbId is long tmdb && mapping?.TmdbSeriesIds.Contains(tmdb) == true;
-            var conflict = tvdb != null
-                ? mappedTvdb != null && tvdb != mappedTvdb
-                : imdbId != null && mappedImdb != null && !string.Equals(imdbId, mappedImdb, StringComparison.OrdinalIgnoreCase);
-            return chosenByTmdb && conflict ? (mappedTvdb, mappedImdb) : (tvdb ?? mappedTvdb, imdbId ?? mappedImdb);
+            if (chosenByTmdb && tvdb != null && mappedTvdb != null && tvdb != mappedTvdb)
+            {
+                // Another show: neither id of the file is its.
+                return (mappedTvdb, mappedImdb);
+            }
+
+            return (tvdb ?? mappedTvdb, chosenByTmdb ? mappedImdb ?? imdbId : imdbId ?? mappedImdb);
         }
 
         /// <summary>Pure: the entry of a tmdbid, unless the TVDB/IMDb entry is of the same show: then that one is as good.</summary>
