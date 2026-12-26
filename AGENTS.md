@@ -75,7 +75,7 @@ Version lives in five places and must match exactly:
 - `build.yaml`: `version`
 - `Jellyfin.Plugin.AnimeMultiSource/plugin.json`: `version`
 
-Use four-part versions: `MAJOR.MINOR.PATCH.BUILD` (for example `1.1.0.4`). Do not bump versions for docs-only changes. Do not re-tag or replace an existing release; bump the patch version instead.
+Use four-part versions: `MAJOR.MINOR.PATCH.BUILD` (for example `1.1.0.4`). Do not bump versions for docs-only changes. Do not re-tag or replace an existing release; bump the patch version instead. GitHub enforces it: a ruleset forbids moving or deleting `v*` tags, and releases are immutable.
 
 ### Release process
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.2.0 - 2026-12-26
 - Specials (season 0) only get their name: they no longer take one special's dates, rating, genres, studios, people and tags. Values an earlier version wrote stay until a "Replace all metadata" refresh.
 - A corrected `.plexmatch` wins over the ids stored on the series for its seasons too, and its `tmdbid` now really wins over conflicting TVDB/IMDb ids.
 - At the same place in a season, a TV entry is chosen before a film or OVA. AniList's sequel links, the last resort, no longer lead into side stories or count a short film as a season.
