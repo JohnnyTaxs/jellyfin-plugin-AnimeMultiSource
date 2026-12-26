@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+- Series without a `.plexmatch` are identified again from the TVDB, TMDb, IMDb or Kitsu id Jellyfin stored on them, with the anime-lists API off too.
+- Spin-offs that have their own TVDB series (Boruto, Naruto Shippuden) keep their own seasons and ids instead of taking the parent show's, also with a `.plexmatch` that only has an `anilistid`.
+- Slow or failing sources: an AniList timeout no longer aborts the refresh of a season or episode, a failed AniList answer is no longer remembered as the show's first season, seasons are left alone while the Fribb list was never loaded, and TVDB or Fanart.tv being down no longer costs the other pictures.
+- AniDB is not asked again for a day about an anime it gave no usable answer for.
+- Jikan episode stills use the endpoint that has them, with one request per anime instead of one per episode.
+- "Refresh Recently-Aired Anime Tags" runs again for later seasons and reads fresh AniList data; its description now says that genres and status already set are kept.
+- Episodes of a series without a TVDB id no longer look up an unrelated series.
+- AnimeSchedule requests no longer grow with every refreshed series.
+
 ## 1.3.0.0 - 2026-12-05
 - AniDB bans are waited out: a "banned" answer pauses AniDB for 24 hours (doubling up to 72 hours on a repeat ban) instead of 15 minutes, because asking again during a ban extends it. The pause survives a Jellyfin restart, logs one warning instead of one per item, and the last cached tags are used meanwhile. The same anime is never asked twice in a day, and the series and season providers no longer fetch it at the same time.
 - Tags fall back to AniList (rank 60 or higher, no spoilers, same filter) when AniDB has none, and studios fall back to AniList's main studios when Jikan has none.

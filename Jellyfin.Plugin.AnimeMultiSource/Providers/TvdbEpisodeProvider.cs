@@ -253,13 +253,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 return true;
             }
 
-            if (info.ProviderIds != null &&
-                TryGetValueIgnoreCase(info.ProviderIds, MetadataProvider.Tvdb.ToString(), out rawSeriesId) &&
-                int.TryParse(rawSeriesId, out seriesId))
-            {
-                return true;
-            }
-
+            // Not the episode's own Tvdb id: that is the id of the episode, and would name an unrelated series.
             return false;
         }
 

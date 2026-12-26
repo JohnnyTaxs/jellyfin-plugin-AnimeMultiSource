@@ -348,6 +348,21 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 // Parse .plexmatch file
                 var plexMatchContent = await File.ReadAllTextAsync(plexMatchPath, cancellationToken);
                 plexMatchData = _plexMatchParser.ParsePlexMatch(plexMatchContent);
+
+                // A file with only an id leaves the name and year to Jellyfin; the year decides between a sequel and its root.
+                plexMatchData.Year ??= info.Year;
+                if (string.IsNullOrWhiteSpace(plexMatchData.Title))
+                {
+                    plexMatchData.Title = info.Name ?? string.Empty;
+                }
+            }
+            else if (await FindStoredMappingAsync(info) is { } stored)
+            {
+                // A TVDB, TMDb, IMDb or Kitsu id Jellyfin stored (Identify, another provider), through Fribb's mapping.
+                var (storedTitle, storedYear) = MovieIdentifier.ParseNameAndYear(info.Name, info.Year);
+                _logger.LogInformation("No .plexmatch for '{Name}'; identified from its stored ids through Fribb (AniList {AniListId}, MAL {MalId})",
+                    info.Name, stored.anilist_id, stored.mal_id);
+                plexMatchData = new PlexMatchData { Title = storedTitle, Year = storedYear, AniListId = stored.anilist_id, MalId = stored.mal_id };
             }
             else
             {
@@ -583,7 +598,10 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     }
                     else
                     {
-                        rootAniListId = proposedRoot;
+                        // Without a year, a prequel that is another TVDB series (Boruto -> Naruto) is not this series' root.
+                        rootAniListId = _animeListMapper.AreInDifferentSeries(mappedAniListIdValue, proposedRoot.Value)
+                            ? mappedAniListIdValue
+                            : proposedRoot;
                     }
 
                     // Try to realign mapping using the chosen AniList ID if TVDB matches
@@ -634,12 +652,34 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return await CreateCombinedMetadata(plexMatchData, mapping, jikanData, aniListData, rootAniListId, effectiveMalId, config, info.MetadataLanguage, latestSeasonEnd, cancellationToken);
         }
 
+        // Null when the series already has an AniList or MAL id (SeriesIdentifier uses those) or Fribb knows none of its ids.
+        private async Task<AnimeMapping?> FindStoredMappingAsync(SeriesInfo info)
+        {
+            var ids = info.ProviderIds;
+            if (ids == null || ids.Count == 0
+                || TryGetProviderId(ids, Constants.AniListProviderId, out _)
+                || TryGetProviderId(ids, Constants.MalProviderId, out _))
+            {
+                return null;
+            }
+
+            await _animeListMapper.LoadAnimeListsAsync();
+            var mapping = _animeListMapper.FindByProviderIds(ids);
+            return mapping?.anilist_id != null || mapping?.mal_id != null ? mapping : null;
+        }
+
         private AnimeMapping? ResolveMappingFromProviderIds(SeriesInfo info)
         {
             var ids = info.ProviderIds;
             if (ids == null)
             {
                 return null;
+            }
+
+            var known = _animeListMapper.FindByProviderIds(ids);
+            if (known != null)
+            {
+                return known;
             }
 
             if (TryGetProviderId(ids, Constants.AniListProviderId, out var aniListValue) &&

@@ -57,6 +57,8 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 && _fanartLanguageOverride.Count > 0;
         }
 
+        private static readonly TimeSpan SourceTimeout = TimeSpan.FromSeconds(15);
+
         public string Name => $"{Constants.PluginName} Fanart.tv";
 
         public bool Supports(BaseItem item)
@@ -123,12 +125,12 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             if (int.TryParse(tvdbId, out var parsedSeriesId))
             {
                 tvdbSeriesId = parsedSeriesId;
-                tvdbSeries = await _tvdbClient.GetSeriesExtendedAsync(parsedSeriesId, cancellationToken);
+                tvdbSeries = await TrySourceAsync("TVDB", item.Name, token => _tvdbClient.GetSeriesExtendedAsync(parsedSeriesId, token), cancellationToken);
             }
             FanartTvResponse? fanart = null;
             if (!string.IsNullOrWhiteSpace(_config.PersonalApiKey))
             {
-                fanart = await _fanartClient.GetAsync(tvdbId, cancellationToken);
+                fanart = await TrySourceAsync("Fanart.tv", item.Name, token => _fanartClient.GetAsync(tvdbId, token), cancellationToken);
             }
 
             var images = new List<RemoteImageInfo>();
@@ -208,7 +210,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     displayOrder = "official";
                 }
                 _logger.LogInformation("Using display order '{DisplayOrder}' for season images on {Name}", displayOrder, item.Name);
-                seasonImages.AddRange(await GetTvdbSeasonImagesAsync(tvdbId, seasonNumber.Value, displayOrder!, cancellationToken, tvdbSeries));
+                seasonImages.AddRange(GetTvdbSeasonImages(tvdbId, seasonNumber.Value, displayOrder!, tvdbSeries));
 
                 // Fanart.tv as fallback
                 if (fanart != null)
@@ -602,14 +604,35 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return list;
         }
 
-        private async Task<IEnumerable<RemoteImageInfo>> GetTvdbSeasonImagesAsync(string tvdbId, int seasonNumber, string displayOrder, CancellationToken cancellationToken, TvdbSeriesExtended? series = null)
+        // One source being down or slow must not cost the pictures of the others, nor the AniList fallback.
+        private async Task<T?> TrySourceAsync<T>(string source, string? itemName, Func<CancellationToken, Task<T?>> fetch, CancellationToken cancellationToken)
+            where T : class
         {
-            if (!int.TryParse(tvdbId, out var seriesId))
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(SourceTimeout);
+            try
+            {
+                return await fetch(timeout.Token);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("{Source} artwork lookup failed for {Name} ({Reason}); continuing with the other sources",
+                    source, itemName, ex is OperationCanceledException ? "timeout" : ex.Message);
+                return null;
+            }
+        }
+
+        private IEnumerable<RemoteImageInfo> GetTvdbSeasonImages(string tvdbId, int seasonNumber, string displayOrder, TvdbSeriesExtended? series)
+        {
+            if (!int.TryParse(tvdbId, out _))
             {
                 return Array.Empty<RemoteImageInfo>();
             }
 
-            series ??= await _tvdbClient.GetSeriesExtendedAsync(seriesId, cancellationToken);
             if (series?.Artworks == null || series.Seasons == null)
             {
                 return Array.Empty<RemoteImageInfo>();

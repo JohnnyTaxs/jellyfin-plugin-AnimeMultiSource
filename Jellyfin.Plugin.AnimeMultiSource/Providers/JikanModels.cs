@@ -17,14 +17,27 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         public List<JikanAnime>? Data { get; set; }
     }
 
-    public class JikanEpisodeResponse
+    // /anime/{id}/videos/episodes
+    public class JikanVideoEpisodesResponse
     {
         [JsonPropertyName("data")]
-        public JikanEpisode? Data { get; set; }
+        public List<JikanVideoEpisode>? Data { get; set; }
+
+        [JsonPropertyName("pagination")]
+        public JikanPagination? Pagination { get; set; }
     }
 
-    public class JikanEpisode
+    public class JikanPagination
     {
+        [JsonPropertyName("has_next_page")]
+        public bool HasNextPage { get; set; }
+    }
+
+    public class JikanVideoEpisode
+    {
+        [JsonPropertyName("episode")]
+        public string? Episode { get; set; }
+
         [JsonPropertyName("images")]
         public JikanEpisodeImages? Images { get; set; }
     }

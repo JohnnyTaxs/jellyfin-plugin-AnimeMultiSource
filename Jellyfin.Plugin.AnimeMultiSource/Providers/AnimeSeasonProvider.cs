@@ -496,44 +496,39 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 }
             }
 
-            return await _apiService.GetRootAniListIdAsync(aniListId, cancellationToken);
+            var root = await _apiService.GetRootAniListIdAsync(aniListId, cancellationToken);
+            if (root == aniListId || aniListId > int.MaxValue)
+            {
+                return root;
+            }
+
+            // A spin-off's prequel can be another series (Boruto -> Shippuden -> Naruto). Seasons are counted within the
+            // series, so when Fribb files the two under different TVDB series the entry itself is the start.
+            try
+            {
+                await _animeListMapper.LoadAnimeListsAsync();
+            }
+            catch (Exception)
+            {
+                // The mapper logs the failure; an earlier set (if any) is still used.
+            }
+
+            if (_animeListMapper.AreInDifferentSeries(aniListId, root))
+            {
+                _logger.LogInformation("AniList {AniListId} belongs to another TVDB series than its first prequel {RootId}; its seasons start from itself", aniListId, root);
+                return (int)aniListId;
+            }
+
+            return root;
         }
 
         private async Task<int?> ResolveAniListIdFromOtherProviderIdsAsync(SeasonInfo info, CancellationToken cancellationToken = default)
         {
             await _animeListMapper.LoadAnimeListsAsync();
 
-            if (TryGetProviderId(info, Constants.MalProviderId, out var malValue) &&
-                long.TryParse(malValue, out var malId))
-            {
-                return await GetRootFromMappingAsync(_animeListMapper.GetMappingByMalId(malId), cancellationToken);
-            }
-
-            if (TryGetProviderId(info, Constants.KitsuProviderId, out var kitsuValue) &&
-                long.TryParse(kitsuValue, out var kitsuId))
-            {
-                return await GetRootFromMappingAsync(_animeListMapper.GetMappingByKitsuId(kitsuId), cancellationToken);
-            }
-
-            if (TryGetProviderId(info, MetadataProvider.Tmdb.ToString(), out var tmdbValue) &&
-                long.TryParse(tmdbValue, out var tmdbId))
-            {
-                return await GetRootFromMappingAsync(_animeListMapper.GetMappingByTmdbId(tmdbId), cancellationToken);
-            }
-
-            if (TryGetProviderId(info, MetadataProvider.Tvdb.ToString(), out var tvdbValue) &&
-                long.TryParse(tvdbValue, out _))
-            {
-                return await GetRootFromMappingAsync(_animeListMapper.GetMappingByTvdbId(tvdbValue), cancellationToken);
-            }
-
-            if (TryGetProviderId(info, MetadataProvider.Imdb.ToString(), out var imdbValue) &&
-                !string.IsNullOrWhiteSpace(imdbValue))
-            {
-                return await GetRootFromMappingAsync(_animeListMapper.GetMappingByImdbId(imdbValue), cancellationToken);
-            }
-
-            return null;
+            // Only the series' own ids: a season's Tvdb/Tmdb id is the id of that season.
+            var mapping = _animeListMapper.FindByProviderIds(info.SeriesProviderIds);
+            return await GetRootFromMappingAsync(mapping, cancellationToken);
         }
 
         private async Task<int?> GetRootFromMappingAsync(AnimeMapping? mapping, CancellationToken cancellationToken = default)
@@ -552,24 +547,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             return aniListId.HasValue
                 ? await GetFirstSeasonAniListIdAsync(aniListId.Value, cancellationToken)
                 : null;
-        }
-
-        private bool TryGetProviderId(SeasonInfo info, string key, out string value)
-        {
-            if (info.SeriesProviderIds != null &&
-                TryGetValueIgnoreCase(info.SeriesProviderIds, key, out value))
-            {
-                return true;
-            }
-
-            if (info.ProviderIds != null &&
-                TryGetValueIgnoreCase(info.ProviderIds, key, out value))
-            {
-                return true;
-            }
-
-            value = string.Empty;
-            return false;
         }
 
         private int? GetAniListIdFromInfo(SeasonInfo info)

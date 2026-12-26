@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -24,6 +25,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         private const int FirstStageDays = 7;
         private const int SecondStageDays = 90;
         private const int WindowBufferDays = 3;
+        private const int MinimumDaysBetweenRuns = 30;
         private const string FirstStageKey = "7d";
         private const string SecondStageKey = "3mo";
 
@@ -48,7 +50,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
         public string Key => "AnimeMultiSourceTagRefresh";
 
-        public string Description => "Re-checks tags/genres/status about a week, then about 3 months, after a series' last episode was added - AniDB/MAL community tagging takes time to catch up.";
+        public string Description => "Re-checks a series about a week, then about 3 months, after its last episode was added: adds new tags and fills missing fields (AniDB/MAL community tagging takes time to catch up). Genres and status already set are kept.";
 
         public string Category => "Anime Multi Source";
 
@@ -109,20 +111,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                     continue;
                 }
 
-                var daysSinceLastAdded = (DateTime.UtcNow - realEpisodes.Max(e => e.DateCreated)).TotalDays;
+                var lastAdded = realEpisodes.Max(e => e.DateCreated);
+                var now = DateTime.UtcNow;
+                var daysSinceLastAdded = (now - lastAdded).TotalDays;
                 var seriesKey = series.Id.ToString("N");
                 state.TryGetValue(seriesKey, out var completedStages);
                 completedStages ??= new List<string>();
 
-                string? stageToRun = null;
-                if (IsInWindow(daysSinceLastAdded, FirstStageDays) && !completedStages.Contains(FirstStageKey))
-                {
-                    stageToRun = FirstStageKey;
-                }
-                else if (IsInWindow(daysSinceLastAdded, SecondStageDays) && !completedStages.Contains(SecondStageKey))
-                {
-                    stageToRun = SecondStageKey;
-                }
+                var stageToRun = ChooseStage(lastAdded, now, completedStages);
 
                 if (stageToRun != null)
                 {
@@ -130,12 +126,20 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                         "AnimeTagRefresh: refreshing {Series} ({Stage} stage, {Days:F0} days since last episode added)",
                         series.Name, stageToRun, daysSinceLastAdded);
 
+                    // The entry may be cached for up to 30 days: without this the refresh would read the old tags again.
+                    if (series.ProviderIds.TryGetValue(Constants.AniListProviderId, out var aniListValue) && int.TryParse(aniListValue, out var aniListId))
+                    {
+                        ApiService.ForgetAniListMedia(aniListId);
+                    }
+
                     _providerManager.QueueRefresh(
                         series.Id,
                         new MetadataRefreshOptions(_directoryService) { MetadataRefreshMode = MetadataRefreshMode.FullRefresh },
                         RefreshPriority.Normal);
 
-                    completedStages.Add(stageToRun);
+                    // One record per stage: when it ran. "7d" alone (older versions) is dropped with it.
+                    completedStages.RemoveAll(entry => entry == stageToRun || entry.StartsWith(stageToRun + "@", StringComparison.Ordinal));
+                    completedStages.Add(stageToRun + "@" + now.ToString("O", CultureInfo.InvariantCulture));
                     state[seriesKey] = completedStages;
                     stateChanged = true;
                     refreshedCount++;
@@ -151,6 +155,32 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
             _logger.LogInformation("AnimeTagRefresh: queued {Count} series for refresh", refreshedCount);
             return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Pure: the stage due now, or null. A stage runs again for a later season (episodes added after its last run), but
+        /// not more than once in <see cref="MinimumDaysBetweenRuns"/> days, so a weekly show does not refresh every week.
+        /// </summary>
+        internal static string? ChooseStage(DateTime lastAdded, DateTime now, IReadOnlyCollection<string> completedStages)
+        {
+            var days = (now - lastAdded).TotalDays;
+            var stage = IsInWindow(days, FirstStageDays) ? FirstStageKey : IsInWindow(days, SecondStageDays) ? SecondStageKey : null;
+            if (stage == null)
+            {
+                return null;
+            }
+
+            foreach (var entry in completedStages)
+            {
+                if (entry.StartsWith(stage + "@", StringComparison.Ordinal)
+                    && DateTime.TryParse(entry[(stage.Length + 1)..], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var ranAt)
+                    && (now - ranAt).TotalDays < MinimumDaysBetweenRuns)
+                {
+                    return null;
+                }
+            }
+
+            return stage;
         }
 
         private static bool IsInWindow(double daysSince, int targetDays)
