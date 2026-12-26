@@ -24,6 +24,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         /// <summary>Jikan's rating; Kitsu's (written the same way) when Jikan is down or has none.</summary>
         public string? ParentalRating { get; set; }
 
+        /// <summary>Out of 10: MyAnimeList's score, AniList's when it has none, as on the show card.</summary>
+        public double? CommunityRating { get; set; }
+
         /// <summary>Jikan's and AniList's genres, themes and demographics, limited to the approved list when one is set.</summary>
         public List<string> Genres { get; set; } = new();
 
@@ -192,6 +195,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 Jikan = jikan,
                 AniList = aniList,
                 ParentalRating = CleanRating(jikan?.Rating) ?? CleanRating(kitsuRating),
+                CommunityRating = jikan?.Score ?? (aniList?.AverageScore / 10.0),
                 Genres = _apiService.CombineGenres(jikan, aniList, ApprovedGenres(config)),
                 Studios = _apiService.GetStudios(jikan, aniList),
                 RuntimeMinutes = PickRuntime(jikan, aniList, config.RuntimeDataSource)

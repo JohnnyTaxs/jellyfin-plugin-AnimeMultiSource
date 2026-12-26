@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.4.0 - 2026-12-26
+- A season's community rating now comes from MyAnimeList, with AniList's as the fallback, as the series' rating already did: before, the two were on different scales. Ratings already saved change only with a "Replace all metadata" refresh.
+
 ## 1.3.3.0 - 2026-12-26
 - MyAnimeList data (ratings, descriptions, genres, studios, people, search) works again: it now comes from Tenrai (tenrai.org), a free unofficial API that needs no key. The previous source, Jikan, closed its public API on 1 October 2026, which also made refreshes slow. Your settings are kept; the settings page now says "MyAnimeList" instead of "Jikan".
 - Tenrai's request limits are respected: when it asks to wait, every later request waits, and refusals are not retried but pause it after three in a row.

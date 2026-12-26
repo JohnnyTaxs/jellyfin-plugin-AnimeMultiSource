@@ -232,10 +232,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 season.ProductionYear = seasonDetail.StartDate.Value.Year;
             }
 
-            if (seasonDetail.AverageScore.HasValue)
-            {
-                season.CommunityRating = (float)(seasonDetail.AverageScore.Value / 10.0);
-            }
+            season.CommunityRating = (float?)(details?.CommunityRating ?? (seasonDetail.AverageScore / 10.0));
 
             season.ProviderIds ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             season.SetProviderId(Constants.AniListProviderId, seasonDetail.AniListId.ToString());

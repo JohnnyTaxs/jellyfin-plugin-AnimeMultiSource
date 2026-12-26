@@ -95,6 +95,7 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
 
 - `.plexmatch` is authoritative when present. Explicit `anilistid`/`malid`/`tmdbid` hints, in that order, override conflicting TVDB/IMDb hints and the ids stored on the series. `AnimeListMapper.FindByPlexMatch` is the only place that decides this.
 - Manual Identify without `.plexmatch` must keep working by resolving IDs Jellyfin stored on the series.
+- The community rating of a series, season or movie is MAL's score, AniList's only without one: the two sites score on different scales, so one card must not mix them.
 - Episode stills order is TVDB → Kitsu → TMDB. MAL is not a source of stills: its thumbnails are about 10 KB and on Crunchyroll's host, which `ImageUrlValidator` refuses.
 - TMDB accepts either a v3 API key or a v4 Read Access Token. Tokens beginning with `eyJ` must use `Authorization: Bearer`; v3 keys use `api_key`.
 - Season metadata must use the selected season's own IDs, not blindly reuse the season-1 root.
