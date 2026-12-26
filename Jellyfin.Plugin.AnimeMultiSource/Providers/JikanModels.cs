@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 {
+    // Jikan v4's JSON, which Tenrai (Constants.MalApiUrl) answers with too.
     public class JikanResponse
     {
         [JsonPropertyName("data")]
@@ -15,40 +16,6 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
     {
         [JsonPropertyName("data")]
         public List<JikanAnime>? Data { get; set; }
-    }
-
-    // /anime/{id}/videos/episodes
-    public class JikanVideoEpisodesResponse
-    {
-        [JsonPropertyName("data")]
-        public List<JikanVideoEpisode>? Data { get; set; }
-
-        [JsonPropertyName("pagination")]
-        public JikanPagination? Pagination { get; set; }
-    }
-
-    public class JikanPagination
-    {
-        [JsonPropertyName("has_next_page")]
-        public bool HasNextPage { get; set; }
-    }
-
-    public class JikanVideoEpisode
-    {
-        [JsonPropertyName("episode")]
-        public string? Episode { get; set; }
-
-        [JsonPropertyName("images")]
-        public JikanEpisodeImages? Images { get; set; }
-    }
-
-    public class JikanEpisodeImages
-    {
-        [JsonPropertyName("jpg")]
-        public JikanImage? Jpg { get; set; }
-
-        [JsonPropertyName("webp")]
-        public JikanImage? WebP { get; set; }
     }
 
     public class JikanAnime
@@ -246,6 +213,9 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
 
     public class JikanVoiceActor
     {
+        [JsonPropertyName("language")]
+        public string? Language { get; set; }
+
         [JsonPropertyName("person")]
         public JikanPerson? Person { get; set; }
     }
@@ -262,10 +232,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
         public JikanPersonImages? Images { get; set; }
     }
 
+    // People only have a jpg, unlike anime and characters.
     public class JikanPersonImages
     {
-        [JsonPropertyName("webp")]
-        public JikanImage? WebP { get; set; }
+        [JsonPropertyName("jpg")]
+        public JikanImage? Jpg { get; set; }
     }
 
     public class JikanImage

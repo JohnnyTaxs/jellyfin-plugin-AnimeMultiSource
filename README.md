@@ -1,13 +1,13 @@
 # Anime Multi Source (Jellyfin plugin)
 
-Remote anime metadata, tags, artwork and people for Jellyfin series and movies using multiple sources (AniList, AniDB, Jikan/MAL, TVDB, Kitsu, TMDB, Fanart.tv, Fribb mappings and .plexmatch files). Built for large libraries with cautious rate limiting and persistent caching.
+Remote anime metadata, tags, artwork and people for Jellyfin series and movies using multiple sources (AniList, AniDB, MyAnimeList through [Tenrai](https://tenrai.org), TVDB, Kitsu, TMDB, Fanart.tv, Fribb mappings and .plexmatch files). Built for large libraries with cautious rate limiting and persistent caching.
 
 ## About this fork
 This is a fork of [webbster64/jellyfin-plugin-AnimeMultiSource](https://github.com/webbster64/jellyfin-plugin-AnimeMultiSource), maintained for Jellyfin 12 / net10.0. I don't maintain the upstream `jellyfin-10.11` branch. I keep upstream's core provider behavior where it makes sense; the list below covers only what differs from the original project's README and behavior, not the features we share.
 
 ### Differences from upstream
-- **Episode stills and TMDB**: episode artwork falls back from TVDB to Jikan/MAL, Kitsu, and TMDB, with a standalone Jikan episode-image provider. TMDB accepts either a v3 API key or a v4 Read Access Token (`eyJ...`, sent as a Bearer header), and `.plexmatch` accepts `tmdbid`.
-- **Identify without the anime-lists API**: the anime-lists API is opt-in and off by default. When it is off, or answers nothing, Jellyfin's Identify dialog searches AniList, then falls back to Jikan/MAL and Kitsu, and works without a `.plexmatch` when the series already carries a provider ID. `.plexmatch` IDs still win, and explicit `anilistid`/`malid`/`tmdbid` hints take precedence over conflicting hints.
+- **Episode stills and TMDB**: episode artwork falls back from TVDB to Kitsu and TMDB. TMDB accepts either a v3 API key or a v4 Read Access Token (`eyJ...`, sent as a Bearer header), and `.plexmatch` accepts `tmdbid`.
+- **Identify without the anime-lists API**: the anime-lists API is opt-in and off by default. When it is off, or answers nothing, Jellyfin's Identify dialog searches AniList, then falls back to MAL and Kitsu, and works without a `.plexmatch` when the series already carries a provider ID. `.plexmatch` IDs still win, and explicit `anilistid`/`malid`/`tmdbid` hints take precedence over conflicting hints.
 - **Cache behavior**: AniList entries live for 30 days instead of 5, and an AniDB answer that carries no tags is re-asked after 24 hours instead of being kept for days. AniList media/season/root caches are capped at 5,000 entries each, people at 20,000, and AniDB at 5,000; the same caps apply when restoring the disk cache.
 - **Image-safe, cancellable networking**: only allowlisted image hosts are returned, and cancellation flows through AniDB/AniList requests, rate-limit waits, and response reads.
 - **Safer Fribb loading**: mappings are parsed one record at a time, and a truncated download is rejected instead of replacing a good mapping set.
@@ -15,17 +15,17 @@ This is a fork of [webbster64/jellyfin-plugin-AnimeMultiSource](https://github.c
 - **Release checks**: tag/version/ABI/framework consistency, package contents, checksums, and immutable tags are validated before publishing.
 
 ### Upstream changes included
-Fork 1.2.0.0 merges upstream 1.1.0.5, so the following are now part of this plugin: anime movie metadata and artwork, the opt-in anime-lists API with its Identify button, API-driven series layout, card gap filling, the Jikan → Kitsu parental-rating fallback, settings that survive catalog updates, and upstream's cast/virtual-season fixes. The anime-lists API stays off until you enable it on the settings page.
+Fork 1.2.0.0 merges upstream 1.1.0.5, so the following are now part of this plugin: anime movie metadata and artwork, the opt-in anime-lists API with its Identify button, API-driven series layout, card gap filling, the MAL → Kitsu parental-rating fallback, settings that survive catalog updates, and upstream's cast/virtual-season fixes. The anime-lists API stays off until you enable it on the settings page.
 
 ## Features
 - Multi-source IDs: resolves AniList, AniDB, MAL, TVDB, TMDB, IMDb, Kitsu, AniSearch via Fribb mappings + optional `.plexmatch` overrides. Backfills gaps in Fribb's data from `manami-project/anime-offline-database` and (optionally) AnimeSchedule.net, for titles Fribb hasn't fully cross-referenced yet.
 - Metadata: titles, descriptions, genres, studios, scores, relations/seasons, people (voice actors/staff), tags (AniDB), for both series and anime movies.
-- Images: fanart.tv + TVDB backdrops, posters, logos, season art with quality filters and limits; movie posters come from Fanart.tv with the AniList cover as fallback. Episode stills fall back from TVDB to Jikan/MAL, Kitsu, and optionally TMDB.
+- Images: fanart.tv + TVDB backdrops, posters, logos, season art with quality filters and limits; movie posters come from Fanart.tv with the AniList cover as fallback. Episode stills fall back from TVDB to Kitsu, and optionally TMDB.
 - Excluded folders: skip metadata, artwork, upcoming episodes, and automatic tag refreshes for folders you do not want the plugin to touch (for example, an edited or re-cut series that does not match upstream databases).
 - Original title: choose the original-language title, English title, romaji, or Japanese title independently of the display title.
 - Upcoming episodes: optional AnimeSchedule.net integration populates Jellyfin's built-in "Upcoming" tab with real sub/dub-aware air dates. See [AnimeSchedule.net (Upcoming episodes)](#animeschedulenet-upcoming-episodes) below.
 - Localized libraries: season folders named in other languages (e.g. French "Saison 1") resolve correctly; numbered season titles and TVDB episode translations follow Jellyfin's configured display language.
-- Rate limits & backoff: AniList (30/min), Jikan (spacing, retry-after, 15 s request timeout, and a pause after repeated failures that grows from 10 to 120 minutes), AniDB (soft cap with backoff and ban detection).
+- Rate limits & backoff: AniList (30/min), MAL (spacing, retry-after, 15 s request timeout, and a pause after repeated failures that grows from 10 to 120 minutes), AniDB (soft cap with backoff and ban detection).
 - Persistent caches: AniList responses cached up to 30 days, AniDB up to 5 days (24 hours when AniDB had no tags yet), persisted to disk to survive restarts. AniList media/season/root caches are capped at 5,000 entries each, people at 20,000, and AniDB at 5,000.
 
 ## Requirements
@@ -61,7 +61,7 @@ Fork 1.2.0.0 merges upstream 1.1.0.5, so the following are now part of this plug
 Open **Dashboard -> Plugins -> Anime Multi Source**:
 - Enter Fanart.tv personal key (for logos/backdrops).
 - Optionally enable **Use anime-lists API** to identify series and movies by folder name through the service run by the upstream author. It sends folder names, years, and anime IDs to that server, and it is off by default; `.plexmatch` files and ids already on an item keep winning.
-- Optionally enter a TMDB API key to enable episode-still fallback after TVDB, Jikan/MAL, and Kitsu. Either a v3 API key or a v4 Read Access Token (starts with `eyJ`) works; the plugin sends v4 tokens as a Bearer header.
+- Optionally enter a TMDB API key to enable episode-still fallback after TVDB and Kitsu. Either a v3 API key or a v4 Read Access Token (starts with `eyJ`) works; the plugin sends v4 tokens as a Bearer header.
 - Choose the **Title Field** (romaji, English, or Japanese) and the **Original Title Field** independently; the original title can also be English.
 - AniDB client name/version are internal identifiers used by the plugin's legacy AniDB HTTP API integration. They default to `mediabrowser` / `1`; there is no separate AniDB client to install or configure.
 - Configure backdrop limits and quality, and the preferred source of titles, runtime and season overviews.
@@ -74,7 +74,7 @@ Open **Dashboard -> Plugins -> Anime Multi Source**:
 - **Missing Episode Fetcher** can remain enabled. If it causes unexpected results, disable it and report the problem.
 
 ### AnimeSchedule.net (Upcoming episodes)
-Optional. Adds mapped anime to Jellyfin's built-in **Upcoming** tab (`Shows → Upcoming`) with real air dates, and backstops title/overview/id resolution when Fribb/Jikan/AniList come up short for a title.
+Optional. Adds mapped anime to Jellyfin's built-in **Upcoming** tab (`Shows → Upcoming`) with real air dates, and backstops title/overview/id resolution when Fribb/MAL/AniList come up short for a title.
 
 1) Get an API key from your AnimeSchedule.net account settings (API tab).
 2) Enter it under **Dashboard → Plugins → Anime Multi Source → AnimeSchedule.net**, and choose a schedule: **Sub**, **Dub**, or **Combined** (prefers dub, falls back to sub per-episode if no dub exists).
@@ -88,7 +88,7 @@ A newly-aired anime's AniDB/MAL tags and genres are often thin at first - commun
 ## Rate limits & caching
 - AniList: spaced to ~30 req/min; cached 30 days; bounded at 5,000 media/season/root entries and 20,000 people entries; persisted on disk.
 - AniDB: soft daily cap with slow mode; ban/limit responses trigger backoff; an anime it gave no usable answer for is not asked again for a day; tags cached 5 days (24 hours when no tags were returned) and capped at 5,000 entries; persisted on disk.
-- Jikan/MAL: spaced (~2.5s) with retry-after; lightweight caching via AniList reuse where possible.
+- MAL: through [Tenrai](https://tenrai.org), an unofficial API with no key that replaced Jikan (its public API closed on 2026-10-01). Spaced (~1s) with retry-after; lightweight caching via AniList reuse where possible.
 - TMDB: conservatively spaced to 4 requests/second and retries HTTP 429 responses. TMDB's free API access has no fixed published quota, but dynamic limits around 40 requests/second may apply and can change.
 - Persistent cache file: `provider-cache.json` under the plugin data folder (fallback to `AppContext.BaseDirectory/AnimeMultiSourceCache`). Entries older than 30 days are discarded automatically, and the cache is capped at the limits above.
 
@@ -104,8 +104,8 @@ A newly-aired anime's AniDB/MAL tags and genres are often thin at first - commun
 
 ## Troubleshooting
 - No tags? Check logs for AniDB backoff messages; waits clear automatically. After a successful tag pull, results are cached/persisted for 5 days; an empty answer is retried after 24 hours.
-- Jikan/MAL data missing for a few minutes? Logs will show `skipping Jikan until ...`; this is the automatic pause after repeated Jikan failures: 10 minutes, doubling up to 120 while Jikan stays down. AniList data is used meanwhile and Jikan resumes on its own.
-- Fanart/TVDB images missing? Verify keys and item has a TVDB ID. Episode stills also try Jikan/MAL and Kitsu when TVDB has none; add a TMDB key for the final fallback.
+- MAL data missing for a few minutes? Logs will show `skipping MAL for ...`; this is the automatic pause after repeated failures: 10 minutes, doubling up to 120 while the API stays down. AniList data is used meanwhile and MAL resumes on its own.
+- Fanart/TVDB images missing? Verify keys and item has a TVDB ID. Episode stills also try Kitsu when TVDB has none; add a TMDB key for the final fallback.
 - Slow first scan on huge libraries is expected; subsequent scans benefit from caches.
 
 ## Releases

@@ -54,7 +54,7 @@
                         <label class="selectLabel" for="titleDataSource">Title Data Source</label>
                         <select is="emby-select" id="titleDataSource" name="titleDataSource" class="emby-select-withcolor emby-select">
                             <option value="Anilist">AniList</option>
-                            <option value="Jikan">Jikan</option>
+                            <option value="Jikan">MyAnimeList</option>
                         </select>
                     </div>
 
@@ -72,7 +72,7 @@
                         <label class="selectLabel" for="originalTitleDataSource">Original Title Data Source</label>
                         <select is="emby-select" id="originalTitleDataSource" name="originalTitleDataSource" class="emby-select-withcolor emby-select">
                             <option value="Anilist">AniList</option>
-                            <option value="Jikan">Jikan</option>
+                            <option value="Jikan">MyAnimeList</option>
                         </select>
                     </div>
 
@@ -82,9 +82,9 @@
                         <label class="selectLabel" for="runtimeDataSource">Runtime Data Source</label>
                         <select is="emby-select" id="runtimeDataSource" name="runtimeDataSource" class="emby-select-withcolor emby-select">
                             <option value="Anilist">Anilist</option>
-                            <option value="Jikan">Jikan</option>
+                            <option value="Jikan">MyAnimeList</option>
                         </select>
-                        <div class="fieldDescription">Anilist provides duration in minutes. Jikan provides duration as string (e.g., "24 min").</div>
+                        <div class="fieldDescription">Anilist provides duration in minutes. MyAnimeList provides it as text (e.g., "24 min").</div>
                     </div>
 
                     <!-- Season Configuration -->
@@ -100,11 +100,11 @@
                     <div class="selectContainer">
                         <label class="selectLabel" for="seasonOverviewSource">Season Overview Source</label>
                         <select is="emby-select" id="seasonOverviewSource" name="seasonOverviewSource" class="emby-select-withcolor emby-select">
-                            <option value="PreferJikan">Prefer MAL (Jikan), fallback to AniList</option>
-                            <option value="Jikan">MAL (Jikan) only</option>
+                            <option value="PreferJikan">Prefer MyAnimeList, fallback to AniList</option>
+                            <option value="Jikan">MyAnimeList only</option>
                             <option value="Anilist">AniList only</option>
                         </select>
-                        <div class="fieldDescription">Use MAL/Jikan for richer season descriptions when available.</div>
+                        <div class="fieldDescription">Use MyAnimeList (through tenrai.org) for richer season descriptions when available.</div>
                     </div>
 
                     <!-- Fanart.tv -->
@@ -117,7 +117,7 @@
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="tmdbApiKey">TMDB API Key</label>
                         <input id="tmdbApiKey" name="tmdbApiKey" type="password" is="emby-input" autocomplete="off" />
-                        <div class="fieldDescription">Optional. Used for episode stills after TVDB, Jikan/MAL, and Kitsu. Accepts a v3 API key or a v4 Read Access Token (starts with eyJ); v4 tokens are sent as a Bearer header.</div>
+                        <div class="fieldDescription">Optional. Used for episode stills after TVDB and Kitsu. Accepts a v3 API key or a v4 Read Access Token (starts with eyJ); v4 tokens are sent as a Bearer header.</div>
                     </div>
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="fanartMaxBackdrops">Max Backdrops (0 = all)</label>
@@ -177,7 +177,7 @@
                     <div class="inputContainer animeMultiSourceTextarea">
                         <label class="inputLabel inputLabelUnfocused" for="approvedGenres">Approved Genres List</label>
                         <textarea id="approvedGenres" name="approvedGenres" is="emby-textarea" class="emby-input emby-textarea" rows="8" placeholder="Enter one genre per line. Only these genres will be kept."></textarea>
-                        <div class="fieldDescription">Prefilled with a curated list; one genre per line. Genres from Jikan (themes+genres+explicit_genres+demographics) and Anilist will be combined and filtered by this list.</div>
+                        <div class="fieldDescription">Prefilled with a curated list; one genre per line. Genres from MyAnimeList (themes+genres+explicit_genres+demographics) and Anilist will be combined and filtered by this list.</div>
                     </div>
 
                     <div class="inputContainer">

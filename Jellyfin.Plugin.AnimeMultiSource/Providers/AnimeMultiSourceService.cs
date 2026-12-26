@@ -154,14 +154,14 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var primaryJikan = ShouldUseJikanForMovie(jikan) ? jikan : null;
             if (jikan != null && primaryJikan == null)
             {
-                _logger.LogWarning("Ignoring Jikan metadata for movie '{Name}': MAL {MalId} is a '{Type}'", info.Name, malId, jikan.Type);
+                _logger.LogWarning("Ignoring MAL metadata for movie '{Name}': MAL {MalId} is a '{Type}'", info.Name, malId, jikan.Type);
             }
 
             // With neither source answering (AniList rate limited, Jikan down) all that is left would be a hollow record
             // with a fallback title. Leave the movie alone instead; the next refresh tries again.
             if (aniList == null && primaryJikan == null)
             {
-                _logger.LogWarning("No AniList or Jikan data for movie '{Name}' (AniList {AniListId}, MAL {MalId}); not writing metadata this time",
+                _logger.LogWarning("No AniList or MAL data for movie '{Name}' (AniList {AniListId}, MAL {MalId}); not writing metadata this time",
                     info.Name, match.AniListId, malId);
                 return null;
             }
@@ -775,7 +775,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
             var primaryJikan = ShouldUseJikanForSeries(jikanData) ? jikanData : null;
             if (jikanData != null && primaryJikan == null)
             {
-                _logger.LogWarning("Ignoring Jikan metadata for {Title} because type '{Type}' is not TV", metadata.Title, jikanData.Type);
+                _logger.LogWarning("Ignoring MAL metadata for {Title} because type '{Type}' is not TV", metadata.Title, jikanData.Type);
             }
 
             // Apply configuration for Title and OriginalTitle selection

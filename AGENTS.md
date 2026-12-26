@@ -2,7 +2,7 @@
 
 ## What this repository is
 
-A Jellyfin 12 plugin that supplies anime metadata, tags, artwork, people, episode stills, and upcoming episodes from AniList, AniDB, Jikan/MAL, TVDB, Kitsu, TMDB, Fanart.tv, Fribb mappings, and `.plexmatch` files.
+A Jellyfin 12 plugin that supplies anime metadata, tags, artwork, people, episode stills, and upcoming episodes from AniList, AniDB, MyAnimeList (Tenrai), TVDB, Kitsu, TMDB, Fanart.tv, Fribb mappings, and `.plexmatch` files.
 
 This is JohnnyTaxs' fork of `webbster64/jellyfin-plugin-AnimeMultiSource`. It targets Jellyfin `12.0.0.0` / `net10.0` only; the upstream `jellyfin-10.11` branch is not maintained here. Keep upstream-compatible behavior unless a fork-specific fix requires otherwise.
 
@@ -25,9 +25,8 @@ This is JohnnyTaxs' fork of `webbster64/jellyfin-plugin-AnimeMultiSource`. It ta
 - `Providers/AnimeSeasonProvider.cs`: season metadata, season-number resolution, exclusions.
 - `Providers/AnimeMultiSourceService.cs`: series metadata orchestration and title/overview fallbacks.
 - `Providers/TvdbEpisodeProvider.cs`: episode metadata.
-- `Providers/TvdbEpisodeImageProvider.cs`: episode stills: TVDB → Jikan/MAL → Kitsu → TMDB.
-- `Providers/JikanEpisodeImageProvider.cs`: standalone Jikan episode-image provider.
-- `Providers/ApiService.cs`: AniList/AniDB/Jikan/Kitsu access, rate limiting, caching, people, tagging.
+- `Providers/TvdbEpisodeImageProvider.cs`: episode stills: TVDB → Kitsu → TMDB.
+- `Providers/ApiService.cs`: AniList/AniDB/MAL/Kitsu access, rate limiting, caching, people, tagging.
 - `Providers/AnimeListMapper.cs`: Fribb mapping load, ID lookup, offline backfill.
 - `Providers/TvdbApiClient.cs`, `FanartClient.cs`: TVDB and Fanart.tv clients.
 - `Providers/AnimeScheduleClient.cs`: AnimeSchedule.net API client.
@@ -96,14 +95,14 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
 
 - `.plexmatch` is authoritative when present. Explicit `anilistid`/`malid`/`tmdbid` hints, in that order, override conflicting TVDB/IMDb hints and the ids stored on the series. `AnimeListMapper.FindByPlexMatch` is the only place that decides this.
 - Manual Identify without `.plexmatch` must keep working by resolving IDs Jellyfin stored on the series.
-- Episode stills order is TVDB → Jikan/MAL → Kitsu → TMDB. Keep the standalone Jikan provider working.
+- Episode stills order is TVDB → Kitsu → TMDB. MAL is not a source of stills: its thumbnails are about 10 KB and on Crunchyroll's host, which `ImageUrlValidator` refuses.
 - TMDB accepts either a v3 API key or a v4 Read Access Token. Tokens beginning with `eyJ` must use `Authorization: Bearer`; v3 keys use `api_key`.
 - Season metadata must use the selected season's own IDs, not blindly reuse the season-1 root.
 - `SeasonEntryResolver` places a season (1+) in this order: the anime-lists API when enabled; then Fribb's mapping (rows with the series' TVDB id and `season.tvdb` = the season, smallest `episode_offset` first, only when those rows include the series' AniList id); AniList's sequel chain last. The chain loops on spin-offs (Tensura Nikki) and drifts by one where AniList splits a TVDB season into cours, so it must stay the last resort. Use the series' TVDB id only (`SeriesProviderIds`), never a season's or episode's own `Tvdb` id.
 - Specials/Season 0 only gets its name: nothing (title, overview, dates, rating, genres, people, tags, IDs) comes from one OVA.
 - A series' seasons start from AniList's first prequel only when Fribb files both under the same TVDB series (`AreInDifferentSeries`); otherwise from the series' own entry. A year that is not written in `.plexmatch` (Jellyfin's may be a leftover) never moves a series to an entry of another TVDB series either. Identify a series only by the series' ids (`FindByProviderIds`), never by a season's or episode's.
 - While Fribb's list was never loaded (`HasMappings` false) a season with a TVDB id is not placed: AniList's chain would write guessed ids.
-- Jikan stills come from `/anime/{id}/videos/episodes` (`JikanEpisodeImageLookup`); a single episode's endpoint has no images. Pages are read only until the episode is found.
+- MyAnimeList data comes from Tenrai (`Constants.MalApiUrl`), which answers with Jikan v4's JSON: Jikan's public API closed on 2026-10-01. Classes, methods and the saved setting values keep the name Jikan (renaming a value would lose the user's setting); what the user reads says MyAnimeList or MAL.
 - Do not break localized season-folder parsing or exclusion handling for virtual seasons.
 
 ### Networking and caches
@@ -114,7 +113,7 @@ The matching `CHANGELOG.md` section (`.github/scripts/changelog-section.sh <vers
 - Respect existing rate limits and backoff:
   - AniList: ~30 req/min.
   - AniDB: serialized requests, daily soft cap, slow mode, ban detection.
-  - Jikan: spacing, retry-after handling, 15-second timeout, 10-minute pause after repeated failures.
+  - Tenrai (MAL): 1 s spacing (its limit is 4/s and 120/min per address), `Retry-After` honoured by every later request, 15-second timeout, 10-minute pause (doubling to 120) after repeated failures. A 403 counts as a failure: it means the address was blocked for up to a day, which many 429 answers cause.
   - TMDB: conservative spacing and HTTP 429 retries.
 - Only return image URLs that pass `ImageUrlValidator`; do not add arbitrary remote image hosts. Download images only through `ImageHttpClient`, which checks each redirect too.
 - Preserve TVDB continuation-host validation and incomplete-list handling.

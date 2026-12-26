@@ -210,7 +210,7 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 overview = jikanData?.Synopsis;
             }
 
-            // "MAL (Jikan) only" means only: no AniList text instead.
+            // "MyAnimeList only" means only: no AniList text instead.
             if (string.IsNullOrWhiteSpace(overview) && _config.SeasonOverviewSource != SeasonOverviewSourceType.Jikan)
             {
                 overview = DescriptionText.StripHtmlOrNull(seasonDetail.Description);
