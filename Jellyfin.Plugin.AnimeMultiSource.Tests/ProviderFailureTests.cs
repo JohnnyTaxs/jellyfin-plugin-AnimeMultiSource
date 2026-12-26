@@ -139,19 +139,24 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         public async Task Mal_ARequestAlreadyQueued_WaitsToo()
         {
             var times = new List<DateTimeOffset>();
-            var api = new ApiService(new HttpClient(new Handler((_, _) =>
+            var release = new TaskCompletionSource();
+            var api = new ApiService(new HttpClient(new Handler(async (_, _) =>
             {
                 times.Add(DateTimeOffset.UtcNow);
                 var response = new HttpResponseMessage(times.Count == 1 ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK) { Content = new StringContent("{\"data\":{}}") };
                 if (times.Count == 1)
                 {
+                    await release.Task;
                     response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(3));
                 }
 
-                return Task.FromResult(response);
+                return response;
             })), NullLogger.Instance);
 
-            var answers = await Task.WhenAll(api.GetJikanAnimeAsync(NewId()), api.GetJikanAnimeAsync(NewId()));
+            // The first lookup holds the gate until it is released, so the second is in the queue when the 429 arrives.
+            var lookups = new[] { api.GetJikanAnimeAsync(NewId()), api.GetJikanAnimeAsync(NewId()) };
+            release.SetResult();
+            var answers = await Task.WhenAll(lookups);
 
             Assert.All(answers, Assert.NotNull);
             Assert.Equal(3, times.Count);
