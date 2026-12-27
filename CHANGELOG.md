@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.4.0 - 2026-12-26
+## 1.3.4.0 - 2026-12-27
 - A season's community rating now comes from MyAnimeList, with AniList's as the fallback, as the series' rating already did: before, the two came from different sites and could not be compared. Use "Replace all metadata" to update the ratings already saved.
 
 ## 1.3.3.0 - 2026-12-26
