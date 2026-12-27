@@ -136,6 +136,11 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Providers
                 {
                     var json = await response.Content.ReadAsStringAsync();
                     var jikanResponse = JsonSerializer.Deserialize<JikanResponse>(json);
+                    if (jikanResponse?.Data is { } anime)
+                    {
+                        anime.Synopsis = DescriptionText.StripMalCredit(anime.Synopsis);
+                    }
+
                     return jikanResponse?.Data;
                 }
                 else

@@ -58,6 +58,22 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
         }
     }
 
+    public class MalCreditTests
+    {
+        [Theory]
+        [InlineData("A tale begins.\n\n[Written by MAL Rewrite]", "A tale begins.")]
+        [InlineData("A tale begins.\r\n[written by MAL rewrite] \n", "A tale begins.")]
+        [InlineData("A tale begins.\n\n(Source: ANN)", "A tale begins.\n\n(Source: ANN)")]
+        [InlineData("[Written by MAL Rewrite] is a credit.", "[Written by MAL Rewrite] is a credit.")]
+        [InlineData("[Written by MAL Rewrite]", null)]
+        [InlineData("", null)]
+        [InlineData(null, null)]
+        public void OnlyTheClosingCreditIsRemoved(string? synopsis, string? expected)
+        {
+            Assert.Equal(expected, DescriptionText.StripMalCredit(synopsis));
+        }
+    }
+
     public class JikanDurationTests
     {
         [Theory]
