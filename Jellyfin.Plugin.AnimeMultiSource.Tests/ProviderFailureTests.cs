@@ -180,6 +180,19 @@ namespace Jellyfin.Plugin.AnimeMultiSource.Tests
             Assert.Equal("https://cdn.myanimelist.net/a.jpg", people[1].ImageUrl);
         }
 
+        [Theory]
+        [InlineData(8.31, 79, 8.31)]
+        [InlineData(null, 79, 7.9)]
+        [InlineData(null, null, null)]
+        public void Score_IsMals_AniListsOnlyWithoutOne(double? mal, int? aniList, double? expected)
+        {
+            var loader = new EntryDetailsLoader(new ApiService(new HttpClient(), NullLogger.Instance), NullLogger.Instance);
+
+            var details = loader.Build(new JikanAnime { Score = mal }, new AniListMedia { AverageScore = aniList }, null, new Configuration.PluginConfiguration());
+
+            Assert.Equal(expected, details.CommunityRating);
+        }
+
         [Fact]
         public void FanartNullLists_BecomeEmpty()
         {
